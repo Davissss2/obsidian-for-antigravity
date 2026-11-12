@@ -1523,6 +1523,64 @@ function parseSkillMd(filePath) {
   return { name, description, body, raw: content };
 }
 
+function findWorkspaceAgentsSkills(workspaceRoot) {
+  if (!workspaceRoot || !fs.existsSync(workspaceRoot)) return [];
+  const results = [];
+  const ignore = new Set(['node_modules', '.git', 'dist', 'build', '.obsidian', '.system_generated', 'brain', 'artifacts', '.vscode', '.idea']);
+
+  function scan(currentDir, depth) {
+    if (depth > 4) return;
+    try {
+      const entries = fs.readdirSync(currentDir, { withFileTypes: true });
+      for (const ent of entries) {
+        if (!ent.isDirectory()) continue;
+        const nameLower = ent.name.toLowerCase();
+        if (ignore.has(nameLower)) continue;
+
+        if (ent.name === '.agents') {
+          const agentsDir = path.join(currentDir, ent.name);
+          const projectCandidate = path.basename(currentDir);
+
+          // 1. Check .agents/skills/
+          const skillsSub = path.join(agentsDir, 'skills');
+          if (fs.existsSync(skillsSub)) {
+            try {
+              for (const se of fs.readdirSync(skillsSub, { withFileTypes: true })) {
+                if (se.isDirectory()) {
+                  const sPath = path.join(skillsSub, se.name, 'SKILL.md');
+                  if (fs.existsSync(sPath)) {
+                    results.push({ skillName: se.name, skillPath: sPath, project: projectCandidate, workspaceDir: currentDir });
+                  }
+                }
+              }
+            } catch (e) {}
+          }
+
+          // 2. Check for Windows backslash artifact folders e.g. "skills\recodul-erp"
+          try {
+            for (const de of fs.readdirSync(agentsDir, { withFileTypes: true })) {
+              if (de.isDirectory() && (de.name.startsWith('skills\\') || de.name.startsWith('skills/'))) {
+                const sPath = path.join(agentsDir, de.name, 'SKILL.md');
+                if (fs.existsSync(sPath)) {
+                  const sName = de.name.replace(/^skills[\\\/]/, '');
+                  results.push({ skillName: sName, skillPath: sPath, project: projectCandidate, workspaceDir: currentDir });
+                }
+              }
+            }
+          } catch (e) {}
+
+          continue; // Don't recurse inside .agents
+        }
+
+        scan(path.join(currentDir, ent.name), depth + 1);
+      }
+    } catch (e) {}
+  }
+
+  scan(workspaceRoot, 0);
+  return results;
+}
+
 function syncSkillsToVault(vaultPath, workspaceRoot) {
   ensureVaultStructure(vaultPath);
   const { globalSkillsDir } = getAntigravityPaths();
@@ -1584,50 +1642,48 @@ ${bodyText}
     }
   }
 
-  // 2. Scan Project Skills (if inside workspace)
+  // 2. Scan Project Skills (recursively in workspace and all subdirectories)
   const effectiveWs = resolveWorkspaceRoot(workspaceRoot || process.cwd());
   if (effectiveWs) {
-    const projSkillsDir = path.join(effectiveWs, '.agents', 'skills');
-    if (fs.existsSync(projSkillsDir)) {
-      const entries = fs.readdirSync(projSkillsDir, { withFileTypes: true });
-      for (const ent of entries) {
-        if (ent.isDirectory()) {
-          const skillMd = path.join(projSkillsDir, ent.name, 'SKILL.md');
-          const parsed = parseSkillMd(skillMd);
-          if (parsed && parsed.name) {
-            const cleanName = parsed.name.trim();
-            // Avoid duplicate note if already defined globally
-            if (seenSkillNames.has(cleanName.toLowerCase())) {
-              continue;
-            }
+    const wsSkills = findWorkspaceAgentsSkills(effectiveWs);
+    for (const wsItem of wsSkills) {
+      const parsed = parseSkillMd(wsItem.skillPath);
+      if (parsed && parsed.name) {
+        const cleanName = parsed.name.trim();
+        const safeProj = sanitizeFilename(wsItem.project);
 
-            const fileName = `[Proyecto] ${sanitizeFilename(cleanName)}.md`;
-            const obsFile = path.join(skillsFolder, fileName);
-            activeFilenames.add(fileName);
-            seenSkillNames.add(cleanName.toLowerCase());
+        // A. Save to project's own Skills folder in Obsidian: 02_Proyectos/<safeProj>/Skills/<cleanName>.md
+        const projSkillsDir = path.join(vaultPath, '02_Proyectos', safeProj, 'Skills');
+        if (!fs.existsSync(projSkillsDir)) {
+          try { fs.mkdirSync(projSkillsDir, { recursive: true }); } catch (e) {}
+        }
+        const projSkillFile = path.join(projSkillsDir, `${sanitizeFilename(cleanName)}.md`);
 
-            let bodyText = (parsed.body || '').trim();
-            const titlePattern = new RegExp('^#\\s+' + cleanName.replace(/[.*+?^${}()|[\\]\\\\]/g, '\\$&') + '\\r?\\n*');
-            if (titlePattern.test(bodyText)) {
-              bodyText = bodyText.replace(titlePattern, '').trim();
-            }
+        let bodyText = (parsed.body || '').trim();
+        const titlePattern = new RegExp('^#\\s+' + cleanName.replace(/[.*+?^${}()|[\\]\\\\]/g, '\\$&') + '\\r?\\n*');
+        if (titlePattern.test(bodyText)) {
+          bodyText = bodyText.replace(titlePattern, '').trim();
+        }
 
-            const obsContent = `---
+        const projObsContent = `---
 title: "Skill: ${cleanName}"
 type: antigravity-skill
 scope: project
-project: "${path.basename(effectiveWs)}"
+project: "${wsItem.project}"
+workspace_dir: "${wsItem.workspaceDir.replace(/\\/g, '/')}"
 tags:
   - antigravity/skill
   - antigravity/skill/project
 updated: ${nowStr}
 ---
 
-# Skill: ${cleanName} (Proyecto)
+# Skill: ${cleanName} (Proyecto: ${wsItem.project})
 
 > [!INFO] **Metadatos de la Skill**
 > - **Nombre**: \`${cleanName}\`
-> - **Ámbito**: Proyecto actual (\`${path.basename(effectiveWs)}\`)
+> - **Proyecto**: \`${wsItem.project}\`
+> - **Carpeta Local**: \`${wsItem.workspaceDir}\`
+> - **Archivo Fuente**: \`${wsItem.skillPath}\`
 > - **Descripción**: ${parsed.description || 'Sin descripción'}
 
 ## Instrucciones del Agente
@@ -1635,40 +1691,50 @@ updated: ${nowStr}
 ${bodyText}
 
 ---
-*Conexiones del Grafo:* [[00 Antigravity Hub]] | [[00 Indice de Skills]] | [[${path.basename(effectiveWs)}]]
+*Conexiones del Grafo:* [[00 Antigravity Hub]] | [[00 Indice de Skills]] | [[Proyecto: ${wsItem.project}]]
 `;
-            fs.writeFileSync(obsFile, obsContent, 'utf8');
-            syncedSkills.push({ name: cleanName, scope: 'project', path: obsFile, description: parsed.description || '' });
-          }
-        }
-      }
-    }
-  }
+        try { fs.writeFileSync(projSkillFile, projObsContent, 'utf8'); } catch (e) {}
 
-  // Clean orphan or stale skill notes that are no longer active in legacy folder
-  if (fs.existsSync(skillsFolder)) {
-    const existingFiles = fs.readdirSync(skillsFolder);
-    for (const f of existingFiles) {
-      if (f.endsWith('.md') && !activeFilenames.has(f)) {
+        // B. Also register/mirror in 01_Skills/
+        const fileName = `${sanitizeFilename(cleanName)}.md`;
+        const obsFile = path.join(skillsFolder, fileName);
+        activeFilenames.add(fileName);
+        seenSkillNames.add(cleanName.toLowerCase());
+
+        try { fs.writeFileSync(obsFile, projObsContent, 'utf8'); } catch (e) {}
+        syncedSkills.push({ name: cleanName, scope: 'project', project: wsItem.project, path: obsFile, description: parsed.description || '' });
+
+        // C. Update project dossier note 02_Proyectos/<safeProj>/ARCHITECTURE.md with skill reference
         try {
-          fs.unlinkSync(path.join(skillsFolder, f));
+          const archFile = path.join(vaultPath, '02_Proyectos', safeProj, 'ARCHITECTURE.md');
+          if (fs.existsSync(archFile)) {
+            let archText = fs.readFileSync(archFile, 'utf8');
+            if (!archText.includes(`[[${cleanName}]]`) && !archText.includes(cleanName)) {
+              if (archText.includes('## Skills del Proyecto')) {
+                archText = archText.replace('## Skills del Proyecto', `## Skills del Proyecto\n- [[${cleanName}]]: ${parsed.description || 'Instrucciones operativas'}`);
+              } else {
+                archText += `\n## Skills del Proyecto\n- [[${cleanName}]]: ${parsed.description || 'Instrucciones operativas'}\n`;
+              }
+              fs.writeFileSync(archFile, archText, 'utf8');
+            }
+          }
         } catch (e) {}
       }
     }
   }
 
-  // Also clean orphan or stale skills and prefixed duplicates in 01_Skills
+  // Clean obsolete prefixed duplicates in 01_Skills, but DO NOT delete skills from other projects
   const hermesSkillsDir = path.join(vaultPath, '01_Skills');
   if (fs.existsSync(hermesSkillsDir)) {
     try {
       const existingHermes = fs.readdirSync(hermesSkillsDir);
       for (const hf of existingHermes) {
         if (hf.endsWith('.md')) {
-          const cleanHName = hf.replace(/\.md$/, '').replace(/^\[(?:Proyecto|Project)\]\s*/i, '').toLowerCase();
-          if (!seenSkillNames.has(cleanHName)) {
-            try { fs.unlinkSync(path.join(hermesSkillsDir, hf)); } catch (e) {}
-          } else if (hf.startsWith('[Proyecto]') || hf.startsWith('[Project]')) {
-            try { fs.unlinkSync(path.join(hermesSkillsDir, hf)); } catch (e) {}
+          if (hf.startsWith('[Proyecto]') || hf.startsWith('[Project]')) {
+            const raw = hf.replace(/^\[(?:Proyecto|Project)\]\s*/i, '');
+            if (fs.existsSync(path.join(hermesSkillsDir, raw))) {
+              try { fs.unlinkSync(path.join(hermesSkillsDir, hf)); } catch (e) {}
+            }
           }
         }
       }
@@ -1937,6 +2003,29 @@ Total de memorias registradas: **${allFiles.length}**
     indexMd += `\n---\n*Volver al:* [[00 Antigravity Hub]]\n`;
     fs.writeFileSync(indexFile, indexMd, 'utf8');
   } catch (e) {}
+
+  // 1b. Link memory in project dossier if project specified
+  if (memoryData.project) {
+    try {
+      const safeProj = sanitizeFilename(memoryData.project);
+      const projDir = path.join(vaultPath, '02_Proyectos', safeProj);
+      if (fs.existsSync(projDir)) {
+        const archFile = path.join(projDir, 'ARCHITECTURE.md');
+        if (fs.existsSync(archFile)) {
+          let archTxt = fs.readFileSync(archFile, 'utf8');
+          const memLink = `- [[${cleanTitle}]]: ${memoryData.summary || memoryData.title}`;
+          if (!archTxt.includes(`[[${cleanTitle}]]`)) {
+            if (archTxt.includes('## Memorias Técnicas del Proyecto')) {
+              archTxt = archTxt.replace('## Memorias Técnicas del Proyecto', `## Memorias Técnicas del Proyecto\n${memLink}`);
+            } else {
+              archTxt += `\n## Memorias Técnicas del Proyecto\n${memLink}\n`;
+            }
+            fs.writeFileSync(archFile, archTxt, 'utf8');
+          }
+        }
+      }
+    } catch (e) {}
+  }
 
   // 2. Also write to Knowledge Items if requested
   try {
@@ -4193,6 +4282,13 @@ ${milestoneBody}
     gitCommitVault(vaultPath, `Sesión ${pName}: ${summary}`);
   }
 
+  // Auto-prune obsolete sessions to prevent uncontrolled accumulation
+  if (options.autoPrune !== false) {
+    try {
+      pruneSessions(vaultPath, { maxDays: options.retentionDays || 30, keepPerProject: 3 });
+    } catch (e) {}
+  }
+
   return {
     status: 'ok',
     action: 'session_saved',
@@ -4218,6 +4314,116 @@ function listSessions(vaultPath, options = {}) {
     return sessions.filter(s => s.project.toLowerCase() === options.project.toLowerCase()).slice(0, limit);
   }
   return sessions.slice(0, limit);
+}
+
+function pruneSessions(vaultPath, options = {}) {
+  const sesFolder = path.join(vaultPath, '03_Sesiones');
+  if (!fs.existsSync(sesFolder)) {
+    return { success: true, prunedCount: 0, keptCount: 0, pruned: [], kept: [] };
+  }
+
+  const maxDays = options.maxDays !== undefined ? options.maxDays : 30;
+  const keepPerProject = options.keepPerProject !== undefined ? options.keepPerProject : 3;
+  const dryRun = !!options.dryRun;
+  const junkProjects = ['n', 'm', 'p', 'td', 'ac', 'global', 'odoo', 'beta', 'test', 'nueva carpeta'];
+
+  const now = new Date();
+  const cutoffTime = now.getTime() - (maxDays * 24 * 60 * 60 * 1000);
+
+  const files = fs.readdirSync(sesFolder).filter(f => f.endsWith('.md') && !f.startsWith('00'));
+  
+  const projectSessions = new Map();
+  const fileDetails = [];
+
+  for (const f of files) {
+    const fp = path.join(sesFolder, f);
+    let stat;
+    try { stat = fs.statSync(fp); } catch (e) { continue; }
+
+    let pName = 'General';
+    let fileDate = stat.mtime;
+
+    const m = f.match(/^(\d{4}-\d{2}-\d{2})(?:_\d+)?\s*-\s*(.+)\.md$/i);
+    if (m) {
+      const parsed = new Date(m[1]);
+      if (!isNaN(parsed.getTime())) fileDate = parsed;
+      pName = m[2].trim();
+    }
+
+    const isDup = /_\d{4}\s*-/.test(f);
+    const isJunk = junkProjects.includes(pName.toLowerCase());
+    const isTiny = stat.size < 900;
+
+    const item = {
+      filename: f,
+      filePath: fp,
+      project: pName,
+      date: fileDate,
+      mtime: stat.mtime,
+      size: stat.size,
+      isTimestampDuplicate: isDup,
+      isJunkProject: isJunk,
+      isTiny: isTiny
+    };
+
+    fileDetails.push(item);
+    const key = pName.toLowerCase();
+    if (!projectSessions.has(key)) projectSessions.set(key, []);
+    projectSessions.get(key).push(item);
+  }
+
+  for (const list of projectSessions.values()) {
+    list.sort((a, b) => b.date.getTime() - a.date.getTime() || b.mtime.getTime() - a.mtime.getTime());
+  }
+
+  const toDelete = [];
+  const toKeep = [];
+
+  for (const item of fileDetails) {
+    if (item.isJunkProject || item.isTimestampDuplicate) {
+      toDelete.push(item);
+      continue;
+    }
+
+    const pList = projectSessions.get(item.project.toLowerCase()) || [];
+    const indexInProject = pList.indexOf(item);
+
+    if (indexInProject < keepPerProject) {
+      toKeep.push(item);
+      continue;
+    }
+
+    if (item.date.getTime() < cutoffTime) {
+      toDelete.push(item);
+      continue;
+    }
+
+    const sevenDaysAgo = now.getTime() - (7 * 24 * 60 * 60 * 1000);
+    if (item.isTiny && item.date.getTime() < sevenDaysAgo) {
+      toDelete.push(item);
+      continue;
+    }
+
+    toKeep.push(item);
+  }
+
+  if (!dryRun) {
+    for (const item of toDelete) {
+      try {
+        fs.unlinkSync(item.filePath);
+      } catch (e) {}
+    }
+    syncSessionsIndex(vaultPath);
+  }
+
+  return {
+    success: true,
+    dryRun,
+    prunedCount: toDelete.length,
+    keptCount: toKeep.length,
+    pruned: toDelete.map(d => ({ file: d.filename, project: d.project, size: d.size, date: d.date.toISOString().split('T')[0] })),
+    kept: toKeep.map(k => ({ file: k.filename, project: k.project }))
+  };
 }
 
 // -------------------------------------------------------------
@@ -4926,6 +5132,8 @@ module.exports = {
   saveSessionCheckpoint,
   getLastSession,
   listSessions,
+  pruneSessions,
+  findWorkspaceAgentsSkills,
   addProjectAntipattern,
   listProjectAntipatterns,
   addProjectTask,

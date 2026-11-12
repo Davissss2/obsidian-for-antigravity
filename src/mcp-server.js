@@ -179,6 +179,18 @@ const TOOLS = [
     },
   },
   {
+    name: 'obsidian_session_prune',
+    description: 'Poda y elimina sesiones obsoletas, logs antiguos (>30 días) o carpetas de prueba del vault manteniendo únicamente los últimos hitos relevantes por proyecto.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        max_days: { type: 'number', description: 'Días máximos de antigüedad a conservar (por defecto 30)' },
+        keep_per_project: { type: 'number', description: 'Número mínimo de sesiones recientes a mantener por proyecto (por defecto 3)' },
+        dry_run: { type: 'boolean', description: 'Si es true, solo simula y lista los ficheros sin eliminarlos' },
+      },
+    },
+  },
+  {
     name: 'obsidian_learn',
     description: 'Registra un hábito, preferencia o regla de trabajo del usuario. Si incluye [Proyecto] o project, se almacena exclusivamente en el dossier del proyecto.',
     inputSchema: {
@@ -686,6 +698,23 @@ async function executeTool(name, args) {
           content: [{
             type: 'text',
             text: JSON.stringify({ total: sessions.length, sessions: sessions.slice(0, limit) }, null, 2),
+          }],
+        };
+      }
+
+      case 'obsidian_session_prune':
+      case 'session_prune': {
+        const result = syncEngine.pruneSessions(vaultPath, {
+          maxDays: args.max_days,
+          keepPerProject: args.keep_per_project,
+          dryRun: args.dry_run
+        });
+        return {
+          content: [{
+            type: 'text',
+            text: result.dryRun
+              ? `[SIMULACIÓN DE PODA]:\n- Sesiones candidatas a eliminar: ${result.prunedCount}\n- Sesiones a conservar: ${result.keptCount}`
+              : `Poda de sesiones completada:\n- Eliminadas ${result.prunedCount} sesiones obsoletas.\n- Conservadas ${result.keptCount} sesiones activas en el vault.`
           }],
         };
       }

@@ -5,6 +5,23 @@ All notable changes to the **Obsidian for Antigravity** extension will be docume
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.8.6] - 2026-11-12
+
+### Added
+- **Multi-Tiered Technical Memory & Skills Workflow Architecture**:
+  - **Recursive Workspace `.agents` & Subfolder Skill Discovery**: Recursively detects `.agents/skills` across workspace root and all nested subprojects (e.g. `crm/.agents`, `crm/erp/.agents`, etc.), ensuring nested project playbooks are never lost.
+  - **Scoped Vault Organization**: Project skills are automatically structured in `02_Proyectos/<Proyecto>/Skills/<Skill>.md` and cross-linked into `02_Proyectos/<Proyecto>/ARCHITECTURE.md` under `## Skills del Proyecto`.
+  - **Non-Destructive Project Skill Synchronization**: Fixed bug where switching workspaces wiped out other project skills in `01_Skills/`; skills from all projects are now preserved across sessions.
+  - **Proactive Memory & Folder Bootstrap Workflow**: Enforces agent request initialization: on every prompt, identifies active directory/subproject, reads corresponding `.agents/skills/` and project technical memories, and applies them BEFORE writing code ("Estamos en la carpeta [X], revisando las skills de [X]...").
+  - **Autonomous Knowledge Distillation Hierarchy**: Prioritizes 1) Procedural Skills (`.agents/skills/` & `01_Skills/`), 2) Deep Technical Memories (`00_Agente/Memorias/`), 3) Project Anti-Patterns (`02_Proyectos/<Proyecto>/ARCHITECTURE.md`), 4) Core Infrastructure (`MEMORY.md`), and 5) Lightweight Milestones (`03_Sesiones/`).
+  - **Session Pruning & Retention Subsystem**: Added `syncEngine.pruneSessions`, CLI `session prune`, MCP tool `obsidian_session_prune`, and setting `antigravityObsidian.sessionRetentionDays` (default: 30) to eliminate obsolete logs and test projects while preserving active project milestones.
+  - **UI Session Pruning Button**: Added "Podar Sesiones" button in the Sessions tab Webview and command `antigravityObsidian.pruneSessions`.
+
+### Fixed
+- **Eliminated Aggressive Auto-Checkpoint Log Flooding**:
+  - Removed unconstrained session generation on window blur, 20s save debounce, and periodic timers that previously generated 96+ redundant session files.
+  - Session checkpoints are now cleanly reserved for actual milestone closures.
+
 ## [1.8.5] - 2026-10-08
 
 ### Fixed

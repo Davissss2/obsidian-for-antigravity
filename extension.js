@@ -362,6 +362,11 @@ class ObsidianPanelProvider {
           break;
         }
 
+        case 'pruneSessions': {
+          vscode.commands.executeCommand('antigravityObsidian.pruneSessions');
+          break;
+        }
+
         case 'exportVault': {
           vscode.commands.executeCommand('antigravityObsidian.exportVault');
           break;
@@ -934,6 +939,9 @@ class ObsidianPanelProvider {
       <button class="btn-action btn-gradient" id="btn-new-session-tab" style="flex:1;">
         ${SVGS.history} <span data-i18n="btn_save_session">Guardar Checkpoint</span>
       </button>
+      <button class="btn-action btn-outline" id="btn-prune-sessions-tab" style="flex:1;" title="Podar sesiones obsoletas (>30 días o proyectos de prueba)">
+        ${SVGS.trash || SVGS.history} <span>Podar Sesiones</span>
+      </button>
       <button class="btn-action btn-outline btn-open-note" data-note="03_Sesiones/00 Indice de Sesiones.md" style="flex:1;">
         ${SVGS.open} <span data-i18n="btn_open_index">Ver Índice</span>
       </button>
@@ -1354,34 +1362,8 @@ function activate(context) {
     context.subscriptions.push({ dispose: () => clearInterval(periodicTimer) });
   }
 
-  // 3b. Continuous workspace session tracking & proactive auto-checkpointing
+  // 3b. Continuous workspace session tracking without aggressive spamming
   const sessionModifiedFiles = new Set();
-  let lastAutoCheckpointTime = Date.now();
-  let sessionSaveDebounceTimer = null;
-
-  const performAutoCheckpoint = (reason = 'auto') => {
-    if (sessionModifiedFiles.size >= 1) {
-      const activeVault = getActiveOrConfiguredVault(vscode.workspace.getConfiguration('antigravityObsidian').get('vaultPath'));
-      const root = getWorkspaceRoot();
-      if (activeVault && activeVault.exists && root) {
-        const pName = path.basename(root);
-        const filesList = Array.from(sessionModifiedFiles);
-        try {
-          syncEngine.saveSessionCheckpoint(activeVault.path, {
-            project: pName,
-            summary: `Hito de trabajo: ${filesList.length} archivo${filesList.length > 1 ? 's' : ''} editado${filesList.length > 1 ? 's' : ''} en ${pName}`,
-            content: `Archivos editados en la sesión:\n- ${filesList.join('\n- ')}\n\nRegistro automático continuo del estado de trabajo (${reason}).`,
-          });
-          syncEngine.gitCommitVault(activeVault.path, `Sesión: ${pName} (${filesList.length} archivos)`);
-          sessionModifiedFiles.clear();
-          lastAutoCheckpointTime = Date.now();
-          if (currentWebviewView) {
-            currentWebviewView.webview.html = provider._getHtmlForWebview(currentWebviewView.webview);
-          }
-        } catch (e) {}
-      }
-    }
-  };
 
   context.subscriptions.push(
     vscode.workspace.onDidSaveTextDocument((doc) => {
@@ -1390,32 +1372,9 @@ function activate(context) {
       const fp = doc.uri.fsPath;
       if (fp.startsWith(root) && !fp.includes('node_modules') && !fp.includes('.git') && !fp.includes('.agents')) {
         sessionModifiedFiles.add(path.relative(root, fp));
-        if (sessionSaveDebounceTimer) clearTimeout(sessionSaveDebounceTimer);
-        // Save automatically after 20 seconds of inactivity following edits
-        sessionSaveDebounceTimer = setTimeout(() => {
-          performAutoCheckpoint('inactividad tras guardado');
-        }, 20000);
       }
     })
   );
-
-  // Auto-checkpoint on window blur (when user switches window or runs other tasks)
-  context.subscriptions.push(
-    vscode.window.onDidChangeWindowState((state) => {
-      if (!state.focused) {
-        if (sessionSaveDebounceTimer) clearTimeout(sessionSaveDebounceTimer);
-        performAutoCheckpoint('cambio de foco');
-      }
-    })
-  );
-
-  // Periodic session checkpoint every 3 minutes if files were modified
-  const sessionPeriodicTimer = setInterval(() => {
-    if (sessionModifiedFiles.size >= 1 && (Date.now() - lastAutoCheckpointTime > 120000)) {
-      performAutoCheckpoint('temporizador periódico');
-    }
-  }, 180000);
-  context.subscriptions.push({ dispose: () => clearInterval(sessionPeriodicTimer) });
 
   // 4. Status Bar and notification (Zero config, immediate out-of-the-box readiness)
   statusBarItem = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Right, 100);
@@ -1846,6 +1805,22 @@ function activate(context) {
       } catch (e) {
         vscode.window.showErrorMessage('Error al guardar checkpoint de sesión: ' + (e.message || JSON.stringify(e)));
       }
+    })
+  );
+
+  context.subscriptions.push(
+    vscode.commands.registerCommand('antigravityObsidian.pruneSessions', async () => {
+      const activeVault = getActiveOrConfiguredVault(vscode.workspace.getConfiguration('antigravityObsidian').get('vaultPath'));
+      if (!activeVault || !activeVault.exists) {
+        vscode.window.showWarningMessage('No hay ninguna bóveda de Obsidian conectada.');
+        return;
+      }
+      const days = vscode.workspace.getConfiguration('antigravityObsidian').get('sessionRetentionDays') || 30;
+      const res = syncEngine.pruneSessions(activeVault.path, { maxDays: days, keepPerProject: 3 });
+      if (currentWebviewView) {
+        currentWebviewView.webview.html = provider._getHtmlForWebview(currentWebviewView.webview);
+      }
+      vscode.window.showInformationMessage(`Poda de sesiones: ${res.prunedCount} sesiones obsoletas eliminadas (${res.keptCount} activas conservadas).`);
     })
   );
 

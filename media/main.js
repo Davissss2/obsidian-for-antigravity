@@ -628,6 +628,13 @@
     });
   }
 
+  const btnPruneSessionsTab = document.getElementById('btn-prune-sessions-tab');
+  if (btnPruneSessionsTab) {
+    btnPruneSessionsTab.addEventListener('click', () => {
+      vscode.postMessage({ type: 'pruneSessions' });
+    });
+  }
+
   const btnExportVault = document.getElementById('btn-export-vault');
   if (btnExportVault) {
     btnExportVault.addEventListener('click', () => {

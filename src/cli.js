@@ -608,6 +608,16 @@ async function main() {
       break;
     }
 
+    case 'session-prune': {
+      const params = parseNamedArgs(args);
+      const maxDays = parseInt(params.days || params['max-days'] || '30', 10);
+      const keep = parseInt(params.keep || '3', 10);
+      const dryRun = args.includes('--dry-run') || !!params.dry;
+      const res = syncEngine.pruneSessions(vaultPath, { maxDays, keepPerProject: keep, dryRun });
+      console.log(JSON.stringify(res, null, 2));
+      break;
+    }
+
     default:
       console.log(`
 Uso de Antigravity Obsidian CLI (Hermes Closed Loop, Zero Emojis, Bajo Contexto):

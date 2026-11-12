@@ -3034,6 +3034,15 @@ ${rows}
       break;
     }
 
+    if (sesSub === 'prune' || sesSub === 'clean') {
+      const maxDays = flags.days !== undefined ? parseInt(flags.days, 10) : 30;
+      const keep = flags.keep !== undefined ? parseInt(flags.keep, 10) : 3;
+      const dryRun = !!(flags['dry-run'] || flags.dry);
+      const res = syncEngine.pruneSessions(vault.path, { maxDays, keepPerProject: keep, dryRun });
+      console.log(JSON.stringify(res, null, 2));
+      break;
+    }
+
     if (sesSub === 'save' || sesSub === 'checkpoint' || sesSub === 'log') {
       const pName = flags.project || flags.p || positional[1] || path.basename(process.cwd());
       let summary = flags.summary || flags.s || flags.title || '';

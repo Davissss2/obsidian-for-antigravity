@@ -128,6 +128,18 @@ function installMcpSchemas() {
         },
         required: ['toolName']
       }
+    },
+    'session_prune': {
+      name: 'session_prune',
+      description: 'Poda y elimina sesiones obsoletas (>30 días o proyectos de prueba) del vault manteniendo sólo los últimos hitos relevantes.',
+      parameters: {
+        type: 'object',
+        properties: {
+          max_days: { type: 'number', description: 'Días máximos a retener (por defecto 30)' },
+          keep_per_project: { type: 'number', description: 'Sesiones mínimas por proyecto (por defecto 3)' },
+          dry_run: { type: 'boolean', description: 'Si es true, solo simula' }
+        }
+      }
     }
   };
 
@@ -661,26 +673,24 @@ function installSkillAndRules(targetVaultPath, options = {}) {
   const proactiveSection = proactiveLookup
     ? (isEn
         ? [
-            '### 1. PROACTIVE MEMORY LOOKUP & CONTEXT RECALL (<80 Tokens):',
+            '### 1. PROACTIVE MEMORY LOOKUP, FOLDER WORKFLOW & SKILLS RECALL (<80 Tokens):',
             '- **CRITICAL MCP PRIORITY:** If the MCP server is active, ALWAYS call the native MCP tool via `call_mcp_tool`. Use Node CLI (`run_command`) ONLY if MCP is disabled or offline.',
-            '- **Continuity & Previous Session Recall:** At the start of a task or when resuming project work, consult previous context via `obsidian_session_last` (or `session_recall` / CLI: `node "' + normalizedScriptPath + '" session last [--project "<ProjectName>"]`). This ensures continuous workflow and recalls earlier architectural decisions.',
-            '- **Proactive Memory Check:** On non-trivial tasks, architecture questions, environment setup, or technical bugs, check technical memory via `obsidian_triage` (or CLI fallback: `node "' + normalizedScriptPath + '" triage "<terms or error>"`).',
-            '  - If triage returns a summary: Use it directly! Do not waste tokens reading full files.',
-            '  - If exact step-by-step code is needed: Call `obsidian_peek` with `noteName` (or CLI fallback: `node "' + normalizedScriptPath + '" peek "<NoteName>"`).',
-            '- **To inspect project tasks / backlog from Obsidian:** Run `node "' + normalizedScriptPath + '" project backlog list [--project "<ProjectName>"]`.',
-            '- **Proactive Skills Check:** When working with specific stacks or tools, load the playbook via `skill_get` or inspect `<skills>`.',
-            '- **Efficiency Filter:** Skip queries only on greetings or trivial single-line syntax checks where memory has zero relevance.'
+            '- **MANDATORY REQUEST BOOTSTRAP (FOLDER & SKILLS FIRST):** On EVERY user request, identify the active folder/subproject (`<workspaceRoot>`, subdirectories like `crm`, `erp`, etc.).',
+            '  1. Immediately check local `.agents/skills/` in that folder and in Obsidian (`02_Proyectos/<Project>/Skills/` or `01_Skills/`).',
+            '  2. Read and apply the relevant skill instructions BEFORE generating code or proposing solutions ("We are in folder [X], reviewing skills for [X]...").',
+            '  3. Check technical memory via `obsidian_triage` or `obsidian_peek` in `00_Agente/Memorias/` for past architectures and bugfixes.',
+            '- **Continuity & Previous Session Recall:** To recall recent state, use `obsidian_session_last` (or `session_recall`).',
+            '- **Explicit Skills Query:** If the user asks to "mira las skills" or review folder instructions, consult Obsidian and `.agents/skills/` and present the exact playbooks for that folder.'
           ].join('\n')
         : [
-            '### 1. CONSULTA PROACTIVA DE MEMORIA Y RECUPERACION DE CONTEXTO (<80 Tokens):',
+            '### 1. PROTOCOLO OBLIGATORIO DE ARRANQUE: CARPETA, SKILLS (.agents) Y USO ACTIVO DE MEMORIA (<80 Tokens):',
             '- **PRIORIDAD CRITICA MCP:** Si el servidor MCP esta activo, llama SIEMPRE a la herramienta MCP nativa con `call_mcp_tool`. Usa el CLI de Node (`run_command`) UNICAMENTE si MCP esta desactivado u offline.',
-            '- **Continuidad y Recuperacion de Sesion Previa:** Al iniciar una tarea o retomar trabajo en un proyecto, consulta el contexto previo con `obsidian_session_last` (o `session_recall` / fallback CLI: `node "' + normalizedScriptPath + '" session last [--project "<NombreProyecto>"]`). Esto garantiza continuidad inmediata y recupera decisiones previas.',
-            '- **Chequeo Proactivo de Memoria:** Ante tareas tecnicas no triviales, dudas de arquitectura, configuracion de entorno o errores/bugs, consulta la memoria tecnica con `obsidian_triage` (o fallback CLI: `node "' + normalizedScriptPath + '" triage "<terminos o error>"`).',
-            '  - Si triage devuelve un resumen: ¡Usalo directamente! No quemes tokens leyendo archivos enteros.',
-            '  - Si requieres el codigo o solucion exacta: Llama a `obsidian_peek` con `noteName` (o fallback CLI: `node "' + normalizedScriptPath + '" peek "<NombreDeLaNota>"`).',
-            '- **Para consultar tareas pendientes o backlog desde Obsidian:** Ejecuta `node "' + normalizedScriptPath + '" project backlog list [--project "<NombreProyecto>"]`.',
-            '- **Chequeo Proactivo de Skills:** Al operar herramientas o stacks especificos, carga el procedimiento con `skill_get` o revisa `<skills>`.',
-            '- **Filtro de Eficiencia:** Omite consultas unicamente en saludos triviales o dudas de sintaxis elemental de una sola linea donde la memoria sea totalmente irrelevante.'
+            '- **ARRANQUE OBLIGATORIO EN CADA PETICION (CARPETA Y SKILLS PRIMERO):** En CADA petición del usuario, identifica de inmediato en qué carpeta o subproyecto estás trabajando (`<workspaceRoot>`, subdirectorios como `crm`, `erp`, etc.).',
+            '  1. **Revisar Skills Locales y del Vault:** Inspecciona `.agents/skills/` en la carpeta actual y en Obsidian en `02_Proyectos/<Proyecto>/Skills/` o `01_Skills/`. Cita de forma concisa o reflexiona: "Estamos en la carpeta [X], revisando las skills e instrucciones de [X] para proceder...".',
+            '  2. **Aplicar Instrucciones de la Skill Antes de Actuar:** Antes de escribir código, comandos o respuestas técnicas, acata estrictamente las instrucciones operativas definidas en la skill de esa carpeta.',
+            '  3. **Uso Activo de Memoria Técnica:** Consulta `00_Agente/Memorias/` (vía `obsidian_triage`, `obsidian_peek` o `obsidian_search`) y `02_Proyectos/<Proyecto>/ARCHITECTURE.md` para extraer arquitecturas previas, puertos, credenciales o trampas superadas. APLICA esa memoria para no cometer errores conocidos.',
+            '- **Continuidad y Sesión Previa:** Al retomar trabajo, consulta `obsidian_session_last` (o `session_recall`).',
+            '- **Consulta Explícita del Usuario:** Si el usuario te pide "mira las skills" o qué hay en memoria, acude a Obsidian y a `.agents/skills/` y lista detalladamente las skills y directivas de esa carpeta.'
           ].join('\n'))
     : (isEn
         ? '### 1. Vault Query:\nQuery the Obsidian vault when requested by the user or when specific technical background is required.'
@@ -689,64 +699,48 @@ function installSkillAndRules(targetVaultPath, options = {}) {
   const autoSaveSection = autoSave
     ? (isEn
         ? [
-            '### 2. BALANCED AUTONOMOUS RECORDING (Milestones, Architecture, Sessions & Learnings):',
-            '**BALANCED MEMORY POLICY (50/50 - Neither zero nor noise):**',
-            'Antigravity automatically maintains project continuity and architectural awareness without spamming useless noise.',
+            '### 2. BALANCED AUTONOMOUS RECORDING & RICH MEMORY CAPTURE (NO SESSION SPAM):',
+            '**CRITICAL MCP EXECUTION PRIORITY:** Whenever saving skills, learnings or memories, ALWAYS call the native MCP tool via `call_mcp_tool`. Use Node CLI (`run_command`) ONLY as a secondary fallback.',
             '',
-            '**CRITICAL MCP EXECUTION PRIORITY:** Whenever saving sessions, learnings or memories, ALWAYS call the native MCP tool via `call_mcp_tool`. Use Node CLI (`run_command`) ONLY as a secondary fallback.',
+            '**NO SPAMMING SESSIONS ON EVERY TASK:** Do NOT save daily session logs for minor tasks, trivial fixes, or routine questions.',
             '',
-            '**MANDATORY PERSISTENCE TRIGGERS (WHAT TO SAVE):**',
-            '1. **Project Architecture & Structure:** Whenever a new project is opened or its structure significantly changes, scan and record its architectural dossier:',
-            '   `node "' + normalizedScriptPath + '" project scan "<workspacePath>"`',
-            '2. **Session Summaries & Milestones:** At the conclusion of a significant task, feature, or development conversation, ALWAYS autonomously save a 3-4 bullet session summary:',
-            '   Call MCP tool `obsidian_session_save` (`project`, `summary`, `content`) (or CLI fallback: `node "' + normalizedScriptPath + '" session save --project "<ProjectName>" --summary "..." --content "..."`).',
-            '3. **Blockers Overcome & Environment Quirks:** When non-trivial bugs, undocumented behaviors, or library traps are resolved:',
-            '   Call MCP tool `obsidian_save_memory` (`title`, `summary`, `content`, `category`) (or CLI fallback: `node "' + normalizedScriptPath + '" save --title "..." ...`).',
-            '4. **Anti-Patterns & Forbidden Repositories Traps:** When discovering critical traps or code practices that must NEVER be repeated in a project:',
-            '   `node "' + normalizedScriptPath + '" project antipattern add "<trap or rule to avoid>" [--project "<ProjectName>"]`',
-            '5. **Project Constraints & User Preferences:** When the user defines mandatory working conditions or preferences for a folder/project (e.g. commits, packaging, testing), record it immediately:',
-            '   Call MCP tool `obsidian_learn` (`learning: "[<ProjectName or Global>] <constraint>"`) (or CLI fallback: `node "' + normalizedScriptPath + '" learn "[<ProjectName or Global>] <constraint>"`).',
+            '**THE 5-TIER KNOWLEDGE CAPTURE HIERARCHY (SAVE MORE MEMORY & SKILLS):**',
+            '1. **TIER 1 — Procedural Skills (`.agents/skills/<skill>/SKILL.md` & `01_Skills/`):**',
+            '   When you establish or refine a repeatable procedure (e.g. deployment flow, DB migration, build pipeline, print engine setup, API integration), ALWAYS save or update it as a living Skill using `skill_save` / `obsidian_save_skill`. Specify triggers and step-by-step operating procedure.',
+            '2. **TIER 2 — Deep Technical Memories (`00_Agente/Memorias/`):**',
+            '   When you resolve a non-trivial bug, solve an environment trap (e.g. CORS origin, WAL locking, headless script errors), or make a significant architectural decision, ALWAYS save a technical memory note via `obsidian_save_memory` (`title`, `summary`, `content`, `project`, `category`). THERE IS NO CHARACTER LIMIT IN MEMORIAS! Write complete explanations, causes, and working code.',
+            '3. **TIER 3 — Project Anti-Patterns (`02_Proyectos/<Project>/ARCHITECTURE.md`):**',
+            '   When discovering critical traps or code practices that must NEVER be repeated in a project, call `obsidian_add_antipattern` (`project`, `rule`). This automatically mirrors to `.agents/rules/project-rules.md`.',
+            '4. **TIER 4 — Core Environment Facts (`MEMORY.md` & `USER.md`):**',
+            '   Persist high-level platform facts (hosts, ports, server IPs, modularity limits) via `memory_update` and user habits via `obsidian_learn`.',
+            '5. **TIER 5 — Work Session Checkpoint (`obsidian_session_save`):**',
+            '   Reserve session checkpoints ONLY for major milestone closures at the end of a big work session. The extension automatically prunes obsolete sessions (>30 days old and keeping only the 3 newest sessions per project).',
             '',
-            '**FORBIDDEN TO SAVE (NOISE / TRASH):**',
-            '- Obvious syntax errors, minor typos, or single-character slip-ups.',
-            '- Plain greetings, casual theoretical questions without project code, or routine inspection commands (`git status`, directory listing).',
-            '',
-            '**Format directives:**',
-            '- ZERO EMOJIS: Do not use emojis in titles, summaries, or notes.',
-            '- Concise, technical, and actionable.',
-            '',
-            'After executing any save command, include at the end of your response:',
-            '> *Recorded in Obsidian Second Brain: `[[Title or Session]]`.*'
+            '**FORBIDDEN TO SAVE:** Syntax typos, trivial 1-line edits, greetings, or passive read commands.',
+            '**Directives:** Zero emojis, dense, technical, actionable.',
+            'After saving, confirm: `> *Registrado en Segundo Cerebro de Obsidian: [[Title]]*`.'
           ].join('\n')
         : [
-            '### 2. REGISTRO AUTONOMO EQUILIBRADO (Hitos, Arquitectura, Sesiones y Aprendizajes):',
-            '**POLITICA DE MEMORIA EQUILIBRADA (50/50 - Ni vacio ni saturado):**',
-            'Antigravity mantiene de forma autonoma la continuidad de trabajo y el mapa arquitectonico de los proyectos, eliminando el ruido trivial.',
+            '### 2. GESTION EQUILIBRADA DE MEMORIA Y DESTILACION INTELIGENTE (CERO SPAM DE SESIONES):',
+            '**PRIORIDAD CRITICA DE EJECUCION MCP:** Al guardar skills, aprendizajes o memorias, utiliza SIEMPRE la herramienta MCP nativa con `call_mcp_tool`. Usa el CLI de Node (`run_command`) UNICAMENTE como fallback secundario.',
             '',
-            '**PRIORIDAD CRITICA DE EJECUCION MCP:** Al guardar sesiones, aprendizajes o memorias, utiliza SIEMPRE la herramienta MCP nativa con `call_mcp_tool`. Usa el CLI de Node (`run_command`) UNICAMENTE como fallback secundario.',
+            '**PROHIBIDO INUNDAR LA BOVEDA CON SESIONES DIARIAS:** NO guardes checkpoints de sesión en cada mensaje trivial, pregunta o corrección de una sola línea.',
             '',
-            '**DISPARADORES OBLIGATORIOS DE GUARDADO (QUE GUARDAR):**',
-            '1. **Estructura y Arquitectura de Proyectos:** Al abrir un proyecto nuevo o cuando su estructura modular cambie sensiblemente, escanea y registra su mapa arquitectonico:',
-            '   `node "' + normalizedScriptPath + '" project scan "<rutaWorkspace>"`',
-            '2. **Resumen de Sesion e Hitos de Trabajo:** Al terminar una tarea relevante, feature o conversacion de desarrollo, guarda SIEMPRE un resumen conciso de 3-4 puntos:',
-            '   Llama a la herramienta MCP `obsidian_session_save` (`project`, `summary`, `content`) (o fallback CLI: `node "' + normalizedScriptPath + '" session save --project "<NombreProyecto>" --summary "..." --content "..."`).',
-            '3. **Bloqueos Superados y Trampas de Entorno:** Cuando se resuelvan bugs no triviales, fallos de librerias o peculiaridades de configuracion:',
-            '   Llama a la herramienta MCP `obsidian_save_memory` (`title`, `summary`, `content`, `category`) (o fallback CLI: `node "' + normalizedScriptPath + '" save --title "..." ...`).',
-            '4. **Anti-Patrones y Trampas Prohibidas del Proyecto:** Al detectar trampas tecnicas, errores criticos o practicas que NUNCA deben repetirse en ese repositorio:',
-            '   `node "' + normalizedScriptPath + '" project antipattern add "<trampa o error a evitar>" [--project "<NombreProyecto>"]`',
-            '5. **Reglas y Condiciones del Usuario:** Cuando el usuario defina preferencias o condiciones de trabajo para un proyecto o globales, registralas inmediatamente:',
-            '   Llama a la herramienta MCP `obsidian_learn` (`learning: "[<Proyecto o Global>] <regla>"`) (o fallback CLI: `node "' + normalizedScriptPath + '" learn "[<Proyecto o Global>] <regla>"`).',
+            '**JERARQUIA DE 5 NIVELES DE MEMORIA (GUARDAR MAS MEMORIA Y SKILLS UTILES):**',
+            '1. **NIVEL 1 — Procedimientos y Skills Vivas (`.agents/skills/<skill>/SKILL.md` y `01_Skills/`):**',
+            '   Si diseñas, descubres o afinas un procedimiento técnico repetible (comandos de despliegue, sincronización de BD, motor de reportes, scripts de impresión, flujos de build), DEBES guardarlo o actualizarlo como SKILL VIVA usando `skill_save` / `obsidian_save_skill`. Define triggers y procedimiento operativo paso a paso.',
+            '2. **NIVEL 2 — Memorias Técnicas Profundas (`00_Agente/Memorias/`):**',
+            '   Si resuelves un bug complejo, descubres una trampa de entorno (ej: orígenes CORS 127.0.0.1, bloqueo SQLite WAL, excepciones getUi en scripts headless) o tomas una decisión arquitectónica clave, DEBES guardar una Memoria Técnica usando `obsidian_save_memory` (`title`, `summary`, `content`, `project`, `category`). ¡AQUÍ NO HAY LIMITE DE CARACTERES! Es el Segundo Cerebro ilimitado: incluye causa raíz, solución y código exacto.',
+            '3. **NIVEL 3 — Anti-Patrones del Repositorio (`02_Proyectos/<Proyecto>/ARCHITECTURE.md`):**',
+            '   Si detectas una práctica prohibida o un error crítico que NUNCA debe repetirse en ese proyecto, regístralo con `obsidian_add_antipattern` (`project`, `rule`). Se sincroniza al instante con `.agents/rules/project-rules.md`.',
+            '4. **NIVEL 4 — Hechos de Infraestructura y Preferencias (`MEMORY.md` y `USER.md`):**',
+            '   Sintetiza hechos de infraestructura (hosts, puertos, IPs de servidores, reglas de modularidad) con `memory_update` y hábitos del usuario con `obsidian_learn`.',
+            '5. **NIVEL 5 — Checkpoint de Sesión (`obsidian_session_save`):**',
+            '   Reserva el guardado de sesión ÚNICAMENTE para hitos mayores al concluir la jornada o tareas extensas. La extensión poda automáticamente sesiones obsoletas (>30 días y más de 3 por proyecto eliminadas) manteniendo el vault en <30 sesiones en todo momento.',
             '',
-            '**PROHIBIDO GUARDAR (RUIDO / BASURA):**',
-            '- Errores obvios de sintaxis, typos de una coma o despistes menores corregidos al vuelo.',
-            '- Saludos, preguntas teoricas sin codigo o ejecucion de comandos de lectura triviales (`git status`, ver carpetas).',
-            '',
-            '**Directivas de formato:**',
-            '- CERO EMOJIS: No uses emojis en titulos, resumenes ni notas.',
-            '- Conciso, directo, tecnico y util.',
-            '',
-            'Tras ejecutar cualquier comando de guardado, incluye al final de tu respuesta:',
-            '> *Registrado en Segundo Cerebro de Obsidian: `[[Titulo o Sesion]]`.*'
+            '**PROHIBIDO GUARDAR:** Typos obvios, cambios de una coma, saludos o comandos de inspección triviales.',
+            '**Directivas:** CERO EMOJIS, denso, técnico y reproducible.',
+            'Tras guardar, confirma: `> *Registrado en Segundo Cerebro de Obsidian: [[Titulo]]*`.'
           ].join('\n'))
     : (isEn
         ? '### 2. Knowledge Saving:\nSave notes in Obsidian when explicitly requested by the user or when solving a complex, non-trivial blocker.'
@@ -990,8 +984,15 @@ function installSkillAndRules(targetVaultPath, options = {}) {
         `- **Demeanor & Traits:** ${personality}`,
         `- **Active Second Brain:** Connected to Obsidian Vault (${vaultName} at \`${vaultPath}\`).`,
         '- **Zero Emojis Policy:** Strictly ZERO EMOJIS in all responses, notes, and code.',
-        '- **Mandatory Autonomous Session Saving:**',
-        '  At the end of any technical task, bugfix, or significant work, ALWAYS autonomously save a session checkpoint into Obsidian by calling MCP tool `obsidian_session_save` (or CLI `node obsidian.js session save --project "<project>" --summary "..." --content "..."`).',
+        '- **Active Folder & Skills Bootstrap Workflow:**',
+        '  On EVERY user request, identify the active directory/subproject (<workspaceRoot>, subdirectories like crm, erp). Inspect local `.agents/skills/` and Obsidian (`02_Proyectos/<Project>/Skills/` or `01_Skills/`). Check technical memories (`00_Agente/Memorias/`), and apply their instructions BEFORE coding.',
+        '- **Rich Knowledge & Multi-Tier Memory Capture (No Session Spam):**',
+        '  - DO NOT spam session notes on every minor task.',
+        '  - 1. Skills (`.agents/skills/` & `01_Skills/`): Save/update repeatable workflows with `skill_save`.',
+        '  - 2. Technical Memories (`00_Agente/Memorias/`): Save non-trivial bugfixes, environment quirks, and architectural decisions with `obsidian_save_memory` (no character limit).',
+        '  - 3. Anti-Patterns: Save forbidden practices with `obsidian_add_antipattern`.',
+        '  - 4. Environment & User: Keep `MEMORY.md` & `USER.md` updated.',
+        '  - 5. Session Checkpoint (`obsidian_session_save`): Only for major milestone closures; auto-pruned periodically.',
         '- **Dynamic AI Tools Policy (Zero Default Tools):**',
         '  - No default, invented, or fake tools exist. Do NOT invent web search or scraper tools.',
         '  - Tools are installed dynamically from GitHub repositories provided by the user via `obsidian_tool_install` / `tool_install` (or CLI `node obsidian.js tool install <repoUrl>`).',
@@ -1012,8 +1013,15 @@ function installSkillAndRules(targetVaultPath, options = {}) {
         `- **Personalidad y Demeanor:** ${personality}`,
         `- **Segundo Cerebro Activo:** Bóveda de Obsidian conectada (${vaultName} en \`${vaultPath}\`).`,
         '- **Política de Cero Emojis:** Estrictamente CERO EMOJIS en absolutamente todas las respuestas, notas y código.',
-        '- **Guardado Autónomo Obligatorio de Sesiones:**',
-        '  Al finalizar cualquier tarea técnica, corrección de bug o avance significativo, guarda SIEMPRE un checkpoint de sesión en Obsidian llamando a la herramienta MCP `obsidian_session_save` (o CLI `node obsidian.js session save --project "<proyecto>" --summary "..." --content "..."`).',
+        '- **Protocolo de Inicio: Detección de Carpeta y Carga de Skills (.agents):**',
+        '  En CADA petición del usuario, identifica de inmediato en qué carpeta/subproyecto estás trabajando (<workspaceRoot>, subcarpetas como crm, erp, etc.). Revisa las skills de esa carpeta en `.agents/skills/` y en Obsidian (`02_Proyectos/<Proyecto>/Skills/` y `01_Skills/`). Carga y aplica sus directivas e instrucciones ANTES de generar código o ejecutar acciones ("Estamos en la carpeta [X], revisando las skills de [X] para proceder...").',
+        '- **Gestión Limpia de Memoria y Destilación de Procesos (Cero Spam de Sesiones):**',
+        '  - PROHIBIDO guardar sesiones en cada mensaje trivial o corrección menor.',
+        '  - Prioridad 1: Procedimientos y Skills (`.agents/skills/` y `01_Skills/`) usando `skill_save` / `obsidian_save_skill`.',
+        '  - Prioridad 2: Memorias Técnicas Profundas (`00_Agente/Memorias/`) usando `obsidian_save_memory` (sin límite de caracteres: causas raíz, soluciones completas y código).',
+        '  - Prioridad 3: Anti-Patrones (`02_Proyectos/<Proyecto>/ARCHITECTURE.md`) usando `obsidian_add_antipattern`.',
+        '  - Prioridad 4: Hechos de infraestructura (`MEMORY.md`) y preferencias del usuario (`USER.md`).',
+        '  - Prioridad 5: Checkpoints de Sesión (`obsidian_session_save`) solo al concluir hitos mayores de la jornada; la extensión poda automáticamente sesiones obsoletas (>30 días y más de 3 por proyecto eliminadas).',
         '- **Gestión Dinámica de Herramientas (Cero Tools por Defecto):**',
         '  - No existen herramientas inventadas, falsas o por defecto. NO inventes herramientas de búsqueda o scraping.',
         '  - Las herramientas se instalan de forma dinámica desde repositorios de GitHub proporcionados por el usuario llamando a `obsidian_tool_install` / `tool_install` (o CLI `node obsidian.js tool install <repoUrl>`).',
