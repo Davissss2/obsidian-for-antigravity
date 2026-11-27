@@ -13,7 +13,7 @@ const skillInstaller = require('./skill-installer');
  */
 
 const PLUGIN_ID = 'antigravity-obsidian';
-const PLUGIN_VERSION = '1.9.0';
+const PLUGIN_VERSION = '1.9.1';
 
 function getPluginDir() {
   return path.join(os.homedir(), '.gemini', 'config', 'plugins', PLUGIN_ID);

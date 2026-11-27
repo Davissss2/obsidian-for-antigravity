@@ -1,0 +1,23 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Syntax check all JS files
+        run: |
+          node --check extension.js
+          node --check install-plugin.js
+          for f in src/*.js scripts/*.js test/*.js; do node --check "$f"; done
+      - name: Run regression test suite
+        run: npm test

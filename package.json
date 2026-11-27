@@ -2,14 +2,16 @@
   "name": "obsidian-for-antigravity",
   "displayName": "Obsidian for Antigravity",
   "description": "Hermes Closed Learning Loop, Bounded Memory & Autonomous Second Brain for Antigravity AI connected to Obsidian.",
-  "version": "1.9.0",
+  "version": "1.9.1",
   "bin": {
     "antigravity-obsidian-install": "./install-plugin.js"
   },
   "scripts": {
+    "test": "node test/verify.test.js",
     "install-plugin": "node install-plugin.js",
     "uninstall-plugin": "node install-plugin.js --uninstall",
-    "plugin-status": "node install-plugin.js --status"
+    "plugin-status": "node install-plugin.js --status",
+    "pack-plugin": "node scripts/pack-plugin.js"
   },
   "publisher": "Davissss2",
   "author": {

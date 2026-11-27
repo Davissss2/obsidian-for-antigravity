@@ -5,6 +5,12 @@ All notable changes to the **Obsidian for Antigravity** extension will be docume
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.9.1] - 2026-11-27
+
+### Added
+- **Automated Regression Suite & GitHub Actions CI**: Added `test/verify.test.js` (`npm test`) and `.github/workflows/ci.yml` validating syntax, Hermes vault paths, `<3 KB` rule limit, zero `GEMINI.md` duplication, onboarding state preservation, `SessionStart` hook output, and 16-tool MCP server from non-workspace CWD.
+- **Direct Download Plugin Bundle (`antigravity-obsidian-plugin-1.9.1.zip`)**: Added `scripts/pack-plugin.js` (`npm run pack-plugin`) to build a self-contained ZIP ready to extract into `~/.gemini/config/plugins/` for Antigravity App (2.0) users without `git`.
+
 ## [1.9.0] - 2026-11-27
 
 ### Added

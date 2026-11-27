@@ -1,0 +1,7 @@
+.git/**
+.github/**
+test/**
+scripts/**
+*.vsix
+*.zip
+node_modules/**
