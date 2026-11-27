@@ -10,7 +10,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/Davissss2/obsidian-for-antigravity"><img src="https://img.shields.io/badge/version-1.8.7-8b5cf6.svg?style=flat-square" alt="Version 1.8.7"></a>
+  <a href="https://github.com/Davissss2/obsidian-for-antigravity"><img src="https://img.shields.io/badge/version-1.9.0-8b5cf6.svg?style=flat-square" alt="Version 1.9.0"></a>
   <a href="https://open-vsx.org"><img src="https://img.shields.io/badge/Open%20VSX-available-blue.svg?style=flat-square" alt="Open VSX"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-purple.svg?style=flat-square" alt="License"></a>
   <a href="https://github.com/Davissss2"><img src="https://img.shields.io/badge/author-Davissss2-emerald.svg?style=flat-square" alt="Author Davissss2"></a>
@@ -267,34 +267,26 @@ La estructura interna de la boveda esta unificada bajo el estandar Hermes:
 
 ---
 
-## Referencia de Herramientas MCP y Comandos CLI
+## Referencia de Herramientas MCP (16 Tools Canonicas) y Comandos CLI
 
-El sistema ofrece soporte nativo dual: Servidor MCP directo (sin colisionar con otros servidores) y ejecucion por linea de comandos (CLI).
+El sistema ofrece soporte nativo dual: Servidor MCP compacto (16 herramientas canonicas con retrocompatibilidad interna para aliases antiguos) y ejecucion CLI.
 
 | Operacion | Herramienta MCP | Comando CLI Equivalente |
 |---|---|---|
-| Triage de bajo contexto | `obsidian_triage` | `node obsidian.js triage "<query>"` |
+| Snapshot de proyecto (<200 tok) | `obsidian_project_context` | `node src/cli.js project-context` |
+| Triage BM25 (con filtro project) | `obsidian_triage` | `node obsidian.js triage "<query>"` |
 | Extraccion quirurgica | `obsidian_peek` | `node obsidian.js peek "<nota>"` |
-| Lectura de nota | `obsidian_read_note` | `node obsidian.js read "<nota>"` |
-| Guardar memoria | `obsidian_save_memory` | `node obsidian.js save --title "..." --content "..."` |
-| Agregar anti-patron | `obsidian_add_antipattern` | `node obsidian.js project antipattern add "<regla>"` |
-| Listar anti-patrones | `obsidian_list_antipatterns`| `node obsidian.js project antipattern list` |
-| Guardar checkpoint sesion | `obsidian_session_save` | `node obsidian.js session save --summary "..." --content "..."` |
-| Recuperar ultima sesion | `obsidian_session_last` | `node obsidian.js session last` |
-| Listar sesiones | `obsidian_session_list` | `node obsidian.js session list` |
-| Aprender preferencia | `obsidian_learn` | `node obsidian.js learn "<regla>"` |
-| Instalar tool desde GitHub | `obsidian_tool_install` | `node obsidian.js tool install <repoUrl>` |
-| Crear tool personalizada | `obsidian_tool_create` | `node obsidian.js tool create <nombre> --cmd "<c>"` |
-| Listar tools instaladas | `obsidian_tool_list` | `node obsidian.js tool list` |
-| Ejecutar tool instalada | `obsidian_tool_run` | `node obsidian.js tool run <tool> [args]` |
-| Desinstalar tool | `obsidian_tool_uninstall` | `node obsidian.js tool uninstall <tool>` |
-| Estado del sistema | `obsidian_status` | `node obsidian.js status` |
-| Sincronizar todo | `obsidian_sync_all` | `node obsidian.js sync` |
-| Consultar personalidad | `obsidian_status` | `node obsidian.js personality` |
-| Configurar personalidad | — | `node obsidian.js personality --ai-name "..." --user-callsign "..."` |
-| Cambiar trato de usuario | — | `node obsidian.js user "<nombre>"` |
-| Cambiar nombre de agente | — | `node obsidian.js name "<nombre>"` |
-| Escanear proyecto | — | `node obsidian.js project scan [ruta]` |
+| Busqueda en vault | `obsidian_search` | `node obsidian.js search "<query>"` |
+| Lectura paginada de nota | `obsidian_read_note` | `node obsidian.js read "<nota>"` |
+| Guardar memoria tecnica | `obsidian_save_memory` | `node obsidian.js save --title "..." --content "..."` |
+| Memoria acotada Hermes | `memory_update` | `node src/cli.js memory-update ...` |
+| Leer / guardar skill | `skill_get` / `skill_save` | `node obsidian.js skill [view\|create]` |
+| Anti-patrones (`add`\|`list`) | `obsidian_antipattern` | `node obsidian.js project antipattern [add\|list]` |
+| Sesiones (`save`\|`last`\|`list`\|`recall`\|`prune`) | `obsidian_session` | `node obsidian.js session [save\|last\|list\|prune]` |
+| Aprender preferencia / regla | `obsidian_learn` | `node obsidian.js learn "<regla>"` |
+| Tools dinamicas (`list`\|`install`\|`create`\|`run`\|`uninstall`) | `obsidian_tool` | `node obsidian.js tool [list\|install\|create\|run\|uninstall]` |
+| Estado / Sincronizar / Abrir | `obsidian_status` / `obsidian_sync_all` / `obsidian_open_note` | `node obsidian.js [status\|sync\|open]` |
+| Instalar plugin Antigravity App | — | `node install-plugin.js` |
 
 *Ruta predeterminada del ejecutable CLI:*
 `node ~/.gemini/config/skills/antigravity-obsidian/scripts/obsidian.js <comando>`
@@ -337,10 +329,23 @@ Si inicializas un repositorio git en tu boveda (`git init` en la raiz del vault)
 
 ## Instalacion y Actualizacion
 
-### Instalacion desde archivo VSIX
+### Instalacion en Antigravity App (2.0), IDE y CLI (Plugin Nativo — Recomendado)
+Instala el plugin nativo en `~/.gemini/config/plugins/antigravity-obsidian/` con MCP compacto (16 tools), regla ultra-ligera (<2 KB) y hook `SessionStart` automatico por proyecto sin necesitar VS Code:
 ```bash
-code --install-extension obsidian-for-antigravity-1.8.7.vsix
+git clone https://github.com/Davissss2/obsidian-for-antigravity.git
+cd obsidian-for-antigravity
+node install-plugin.js
 ```
+Opciones:
+- `node install-plugin.js --vault "/ruta/al/Obsidian Vault"` (especificar vault manual)
+- `node install-plugin.js --status` (comprobar plugin y superficies detectadas: App 2.0, IDE, CLI)
+- `node install-plugin.js --uninstall` (desinstalar plugin nativo limpiamente)
+
+### Instalacion como Extension IDE desde archivo VSIX
+```bash
+code --install-extension obsidian-for-antigravity-1.9.0.vsix
+```
+Desde la paleta de comandos del IDE tambien puedes ejecutar `Obsidian: Install Native Plugin for Antigravity App (2.0) + IDE + CLI`.
 
 ### Instalacion desde Open VSX
 ```bash

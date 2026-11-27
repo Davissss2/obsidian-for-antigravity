@@ -314,9 +314,12 @@ function cleanText(t) {
 
 function getAntigravityPaths() {
   const home = os.homedir();
+  const appDir = path.join(home, '.gemini', 'antigravity');
+  const ideDir = path.join(home, '.gemini', 'antigravity-ide');
+  const primaryDir = fs.existsSync(appDir) ? appDir : ideDir;
   return {
     globalSkillsDir: path.join(home, '.gemini', 'config', 'skills'),
-    knowledgeDir: path.join(home, '.gemini', 'antigravity-ide', 'knowledge'),
+    knowledgeDir: path.join(primaryDir, 'knowledge'),
     configDir: path.join(home, '.gemini', 'config'),
   };
 }
@@ -577,22 +580,37 @@ function runTriage(vaultPath, query) {
 function runPeek(vaultPath, noteName) {
   if (!noteName) return { error: 'Especifica la nota a inspeccionar.' };
 
-  const cleanName = sanitize(noteName.endsWith('.md') ? noteName.slice(0, -3) : noteName);
-  let target = path.join(vaultPath, 'Antigravity', 'Memoria', cleanName + '.md');
+  const rawName = noteName.trim();
+  const cleanName = sanitize(rawName.endsWith('.md') ? rawName.slice(0, -3) : rawName);
+  const directCandidates = [
+    path.join(vaultPath, rawName.endsWith('.md') ? rawName : rawName + '.md'),
+    path.join(vaultPath, '00_Agente', 'Memorias', cleanName + '.md'),
+    path.join(vaultPath, '01_Skills', cleanName + '.md'),
+    path.join(vaultPath, '02_Proyectos', cleanName, 'ARCHITECTURE.md'),
+    path.join(vaultPath, '02_Proyectos', cleanName + '.md'),
+    path.join(vaultPath, '03_Sesiones', cleanName + '.md'),
+    path.join(vaultPath, 'Antigravity', 'Memoria', cleanName + '.md'),
+  ];
+  let target = directCandidates.find((p) => fs.existsSync(p) && fs.statSync(p).isFile()) || null;
 
-  if (!fs.existsSync(target)) {
+  if (!target) {
+    const skipDirs = new Set(['.obsidian', '.git', '.trash', 'node_modules']);
     function find(dir) {
       if (!fs.existsSync(dir)) return null;
+      let partial = null;
       for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
+        if (skipDirs.has(e.name)) continue;
         const fp = path.join(dir, e.name);
         if (e.isDirectory()) {
           const r = find(fp);
           if (r) return r;
-        } else if (e.name.toLowerCase() === (cleanName.toLowerCase() + '.md') || e.name.toLowerCase().includes(cleanName.toLowerCase())) {
-          return fp;
+        } else if (e.name.endsWith('.md')) {
+          const lower = e.name.toLowerCase();
+          if (lower === (cleanName.toLowerCase() + '.md')) return fp;
+          if (!partial && lower.includes(cleanName.toLowerCase())) partial = fp;
         }
       }
-      return null;
+      return partial;
     }
     target = find(vaultPath);
   }
@@ -2140,23 +2158,54 @@ ${entry}
   }
 
   case 'read': {
-    const name = args.join(' ');
+    const name = args.join(' ').trim();
     if (!name) { console.error('Especifica la nota a leer.'); process.exit(1); }
-    let target = path.join(vault.path, 'Antigravity', name.endsWith('.md') ? name : name + '.md');
-    if (!fs.existsSync(target)) {
+    const withMd = name.endsWith('.md') ? name : name + '.md';
+    const candidates = [
+      path.join(vault.path, withMd),
+      path.join(vault.path, '00_Agente', 'Memorias', withMd),
+      path.join(vault.path, '01_Skills', withMd),
+      path.join(vault.path, '02_Proyectos', withMd),
+      path.join(vault.path, '02_Proyectos', name.replace(/\.md$/, ''), 'ARCHITECTURE.md'),
+      path.join(vault.path, '03_Sesiones', withMd),
+      path.join(vault.path, 'Antigravity', withMd),
+    ];
+    let target = candidates.find((p) => fs.existsSync(p) && fs.statSync(p).isFile()) || null;
+    if (!target) {
+      const skipDirs = new Set(['.obsidian', '.git', '.trash', 'node_modules']);
       function find(d) {
         if (!fs.existsSync(d)) return null;
         for (const e of fs.readdirSync(d, { withFileTypes: true })) {
+          if (skipDirs.has(e.name)) continue;
           const fp = path.join(d, e.name);
           if (e.isDirectory()) { const r = find(fp); if (r) return r; }
           else if (e.name.toLowerCase() === path.basename(name).toLowerCase() || e.name.toLowerCase() === (path.basename(name).toLowerCase() + '.md')) return fp;
         }
         return null;
       }
-      target = find(path.join(vault.path, 'Antigravity'));
+      target = find(vault.path);
     }
     if (!target || !fs.existsSync(target)) { console.error('Nota no encontrada: ' + name); process.exit(1); }
-    console.log(fs.readFileSync(target, 'utf8'));
+    const raw = fs.readFileSync(target, 'utf8');
+    console.log(raw.length > 6000 ? raw.slice(0, 6000) + '\n\n[Truncado a 6000 chars]' : raw);
+    break;
+  }
+
+  case 'plugin': {
+    let pluginInstaller = null;
+    try { pluginInstaller = require('./plugin-installer'); } catch (e) {}
+    if (!pluginInstaller) {
+      console.error(JSON.stringify({ error: 'plugin-installer no disponible.' }));
+      process.exit(1);
+    }
+    const sub = (args[0] || 'status').toLowerCase();
+    if (sub === 'install' || sub === 'update') {
+      console.log(JSON.stringify(pluginInstaller.installAntigravityPlugin(vault.path), null, 2));
+    } else if (sub === 'uninstall' || sub === 'remove') {
+      console.log(JSON.stringify(pluginInstaller.uninstallAntigravityPlugin(), null, 2));
+    } else {
+      console.log(JSON.stringify(pluginInstaller.getPluginStatus(), null, 2));
+    }
     break;
   }
 

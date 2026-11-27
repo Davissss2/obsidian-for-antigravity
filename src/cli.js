@@ -622,6 +622,38 @@ async function main() {
       break;
     }
 
+    case 'project-context': {
+      const params = parseNamedArgs(args);
+      const ws = params.workspace || params.path || process.cwd();
+      const snap = syncEngine.getProjectContextSnapshot(vaultPath, {
+        project: params.project,
+        workspacePath: ws,
+        maxChars: 900,
+      });
+      console.log(snap.text || JSON.stringify(snap, null, 2));
+      break;
+    }
+
+    case 'install-plugin': {
+      const pluginInstaller = require('./plugin-installer');
+      const res = pluginInstaller.installAntigravityPlugin(vaultPath);
+      console.log(JSON.stringify(res, null, 2));
+      break;
+    }
+
+    case 'uninstall-plugin': {
+      const pluginInstaller = require('./plugin-installer');
+      const res = pluginInstaller.uninstallAntigravityPlugin();
+      console.log(JSON.stringify(res, null, 2));
+      break;
+    }
+
+    case 'plugin-status': {
+      const pluginInstaller = require('./plugin-installer');
+      console.log(JSON.stringify(pluginInstaller.getPluginStatus(), null, 2));
+      break;
+    }
+
     default:
       console.log(`
 Uso de Antigravity Obsidian CLI (Hermes Closed Loop, Zero Emojis, Bajo Contexto):

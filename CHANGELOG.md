@@ -5,6 +5,31 @@ All notable changes to the **Obsidian for Antigravity** extension will be docume
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.9.0] - 2026-11-27
+
+### Added
+- **Native Antigravity App (2.0) + IDE + CLI Plugin Support**:
+  - Added `src/plugin-installer.js` and standalone root installer `install-plugin.js` (`node install-plugin.js`, `npm run install-plugin`, `node src/cli.js install-plugin`, and VS Code command `antigravityObsidian.installAppPlugin`).
+  - Installs a self-contained native plugin into `~/.gemini/config/plugins/antigravity-obsidian/` with `plugin.json`, `mcp_config.json`, `hooks.json`, compact `rules/AGENTS.md`, and on-demand `skills/antigravity-obsidian/SKILL.md`, automatically deduplicating loose global rules/MCP entries.
+  - Multi-surface path detection across `~/.gemini/antigravity/` (App 2.0), `~/.gemini/antigravity-ide/` (IDE), and `~/.gemini/antigravity-cli/` (CLI).
+- **Native `SessionStart` Lifecycle Hook (`src/session-start-hook.js`)**:
+  - Injects ONE ultra-compact project-scoped context snapshot (`<175 tokens` / `<680 chars`) at conversation startup using `workspacePaths` / `cwd`: project stack, active antipatterns, last session summary, and local project skill names — zero unrelated projects, zero startup MCP calls.
+- **New `obsidian_project_context` MCP Tool & Project-Boosted BM25 Triage**:
+  - Added `obsidian_project_context` (1-call `<200`-token project briefing) and optional `project` boost (`1.6x`) + blueprint indexing (`02_Proyectos/*/ARCHITECTURE.md`, `WORKFLOW.md`, `Skills/`) in `obsidian_triage`.
+  - Added optional `workspacePath` parameter across MCP tools to fix `process.cwd()` resolution in Antigravity App (2.0) multi-project hubs.
+
+### Changed
+- **Consolidated Token-Lean MCP Toolset (25 -> 16 Canonical Tools)**:
+  - Unified `obsidian_antipattern(action)`, `obsidian_session(action)`, `obsidian_tool(action)`, and merged `obsidian_save_skill` into `skill_save` while keeping full backwards-compatible switch handlers for all legacy tool names.
+  - Switched MCP responses to compact JSON (no pretty-print bloat) and added `maxChars` (default `4000`) + `offset` pagination to `obsidian_read_note`.
+  - Made `syncVaultToKnowledge` opt-in (`syncToKnowledge: false` by default) to avoid duplicating notes alongside MCP on periodic syncs.
+
+### Fixed
+- **Fixed Broken Hermes Vault Paths Across Core Subsystems**:
+  - Fixed `peekMemory` (`src/sync-engine.js`) and `runPeek` / `read` (`src/obsidian-runner.js`) that still searched deleted legacy `Antigravity/Memoria/` paths instead of `00_Agente/Memorias/`, `01_Skills/`, `02_Proyectos/`, `03_Sesiones/`.
+  - Fixed `obsidian_search` folder mapping (`Memoria`/`Skills`/`Proyectos`/`Sesiones`) and excluded `.obsidian`, `.git`, `.trash`, `node_modules`.
+  - Fixed `exportVaultEncrypted`, `importVaultEncrypted` (added path traversal guard), `resetAllData`, `gitCommitVault`, `listProjects`, `listProjectAntipatterns`, and `buildContextManifest` `relPath` entries to operate on Hermes folders.
+
 ## [1.8.7] - 2026-11-27
 
 ### Fixed

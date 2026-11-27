@@ -2,7 +2,15 @@
   "name": "obsidian-for-antigravity",
   "displayName": "Obsidian for Antigravity",
   "description": "Hermes Closed Learning Loop, Bounded Memory & Autonomous Second Brain for Antigravity AI connected to Obsidian.",
-  "version": "1.8.7",
+  "version": "1.9.0",
+  "bin": {
+    "antigravity-obsidian-install": "./install-plugin.js"
+  },
+  "scripts": {
+    "install-plugin": "node install-plugin.js",
+    "uninstall-plugin": "node install-plugin.js --uninstall",
+    "plugin-status": "node install-plugin.js --status"
+  },
   "publisher": "Davissss2",
   "author": {
     "name": "Davissss2",
@@ -154,6 +162,11 @@
         "command": "antigravityObsidian.installMcp",
         "title": "Obsidian: Install / Enable MCP Server in Antigravity",
         "icon": "$(plug)"
+      },
+      {
+        "command": "antigravityObsidian.installAppPlugin",
+        "title": "Obsidian: Install Native Plugin for Antigravity App (2.0) + IDE + CLI",
+        "icon": "$(extensions)"
       },
       {
         "command": "antigravityObsidian.disableMcp",

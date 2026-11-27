@@ -1976,6 +1976,25 @@ function activate(context) {
   );
 
   context.subscriptions.push(
+    vscode.commands.registerCommand('antigravityObsidian.installAppPlugin', async () => {
+      const activeVault = getActiveOrConfiguredVault(vscode.workspace.getConfiguration('antigravityObsidian').get('vaultPath'));
+      const vaultPath = activeVault ? activeVault.path : null;
+      try {
+        const pluginInstaller = require('./src/plugin-installer');
+        const res = pluginInstaller.installAntigravityPlugin(vaultPath);
+        vscode.window.showInformationMessage(
+          `Plugin nativo instalado en ${res.pluginDir} (Antigravity App 2.0 + IDE + CLI). Hook SessionStart y MCP activos.`
+        );
+        if (currentWebviewView) {
+          currentWebviewView.webview.html = provider._getHtmlForWebview(currentWebviewView.webview);
+        }
+      } catch (err) {
+        vscode.window.showErrorMessage('Error al instalar plugin nativo para Antigravity App: ' + err.message);
+      }
+    })
+  );
+
+  context.subscriptions.push(
     vscode.commands.registerCommand('antigravityObsidian.disableMcp', async () => {
       try {
         const res = syncEngine.disableMcpServer();
