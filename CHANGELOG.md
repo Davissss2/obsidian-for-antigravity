@@ -5,6 +5,26 @@ All notable changes to the **Obsidian for Antigravity** extension will be docume
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.8.7] - 2026-11-27
+
+### Fixed
+- **Ultra-Compact Always-On Rule (`obsidian-brain.md`, ~90% prompt reduction)**:
+  - Replaced the bloated 27.4 KB always-on rule (which exceeded Antigravity's truncation limit) with a compact `<3 KB` rule containing identity, compact Core Memory excerpt, and a 4-point operational protocol.
+  - Removed redundant `SOUL.md` + `USER.md` dumps, the full `-- SKILLS INDEX` of all vault skills from unrelated projects, and the 35-command `/obsidian` manual (kept on-demand inside `SKILL.md`).
+  - Added `<!-- antigravity-obsidian:manual -->` / `manualRule: true` protection so custom user-edited rules are never silently overwritten.
+- **Eliminated Duplicate `GEMINI.md` Injection (3x -> 1x)**:
+  - Stopped writing `~/.gemini/GEMINI.md` and `~/.gemini/config/GEMINI.md` in both `src/skill-installer.js` and `src/obsidian-runner.js`.
+  - Added safe signature-checked cleanup (`cleanupLegacyGeminiMd`) that removes only extension-generated legacy `GEMINI.md` duplicates while preserving any user-authored `GEMINI.md`.
+- **Eliminated Silent Full Reinstall & Double `syncAll` on Routine Operations**:
+  - Introduced lightweight `refreshBrainRule()` for rule-only refreshes (`memory_update`, `learn`, `personality`, `syncNow`) without re-copying scripts, rewriting `SKILL.md`, or re-running `syncAll`.
+  - Removed unnecessary rule regeneration from `saveHermesSkill` (`skill_save`) and removed duplicate double calls in `applyPersonalityUpdate`.
+- **Fixed `PENDIENTE_ONBOARDING` Regression**:
+  - Prevented VS Code's default `personalityConfigured: false` setting in `extension.js` and no-options calls to `installSkillAndRules(vaultPath)` from overriding `personalityConfigured: true` stored in `antigravity-obsidian.json` or the vault personality note.
+  - Resetting onboarding now requires an explicit `forceReset: true`.
+- **Deduplicated MCP Tool Registry & Schemas**:
+  - Removed the 8 exact duplicate alias entries from `TOOLS` in `src/mcp-server.js` (`obsidian_memory_update`, `obsidian_skill_get`, `obsidian_skill_save`, `obsidian_session_recall`, `tool_create`, `tool_install`, `tool_list`, `tool_run`), reducing `tools/list` from 33 to 25 canonical tools while preserving backwards-compatible switch handlers.
+  - Updated `installMcpSchemas()` to emit only canonical schema files and prune legacy duplicate JSON schemas.
+
 ## [1.8.6] - 2026-11-12
 
 ### Added

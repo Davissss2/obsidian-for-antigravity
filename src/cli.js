@@ -375,8 +375,8 @@ async function main() {
         }
         const res = syncEngine.recordUserLearning(vaultPath, ruleText);
         try {
-          const { installSkillAndRules } = require('./skill-installer');
-          installSkillAndRules(vaultPath);
+          const { refreshBrainRule } = require('./skill-installer');
+          refreshBrainRule(vaultPath);
         } catch (e) {}
         console.log(JSON.stringify({ status: 'ok', message: 'Regla registrada.', res }, null, 2));
         break;
@@ -427,8 +427,8 @@ async function main() {
       if (reset) {
         const res = syncEngine.savePersonality(vaultPath, { configured: false });
         try {
-          const { installSkillAndRules } = require('./skill-installer');
-          installSkillAndRules(vaultPath, { personalityConfigured: false });
+          const { refreshBrainRule } = require('./skill-installer');
+          refreshBrainRule(vaultPath, { personalityConfigured: false, forceReset: true });
         } catch (e) {}
         console.log(JSON.stringify({ status: 'ok', configured: false, message: 'Personalidad reiniciada.' }, null, 2));
         break;
@@ -442,8 +442,8 @@ async function main() {
           configured: true,
         });
         try {
-          const { installSkillAndRules } = require('./skill-installer');
-          installSkillAndRules(vaultPath, {
+          const { refreshBrainRule } = require('./skill-installer');
+          refreshBrainRule(vaultPath, {
             aiName: res.aiName,
             userCallsign: res.userCallsign,
             personality: res.personality,
@@ -486,8 +486,8 @@ async function main() {
       }
       const res = syncEngine.recordUserLearning(vaultPath, learning);
       try {
-        const { installSkillAndRules } = require('./skill-installer');
-        installSkillAndRules(vaultPath);
+        const { refreshBrainRule } = require('./skill-installer');
+        refreshBrainRule(vaultPath);
       } catch (e) {}
       console.log(JSON.stringify({
         status: 'ok',
@@ -510,7 +510,11 @@ async function main() {
 
     case 'bootstrap':
     case 'hermes-bootstrap': {
-      console.log(syncEngine.compileHermesBootstrap(vaultPath));
+      const named = parseNamedArgs(args);
+      console.log(syncEngine.compileHermesBootstrap(vaultPath, {
+        full: named.full !== undefined,
+        includeSkillsIndex: named.skills !== undefined,
+      }));
       break;
     }
 

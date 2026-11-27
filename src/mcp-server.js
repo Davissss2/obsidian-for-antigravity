@@ -264,56 +264,6 @@ const TOOLS = [
       required: ['query'],
     },
   },
-  // Aliases for obsidian_ prefix
-  {
-    name: 'obsidian_memory_update',
-    description: 'Alias para memory_update.',
-    inputSchema: {
-      type: 'object',
-      properties: {
-        target: { type: 'string', enum: ['USER.md', 'MEMORY.md'] },
-        operation: { type: 'string', enum: ['append', 'replace', 'prune'] },
-        content: { type: 'string' },
-      },
-      required: ['target', 'operation', 'content'],
-    },
-  },
-  {
-    name: 'obsidian_skill_get',
-    description: 'Alias para skill_get.',
-    inputSchema: {
-      type: 'object',
-      properties: {
-        skill_name: { type: 'string' },
-      },
-      required: ['skill_name'],
-    },
-  },
-  {
-    name: 'obsidian_skill_save',
-    description: 'Alias para skill_save.',
-    inputSchema: {
-      type: 'object',
-      properties: {
-        skill_name: { type: 'string' },
-        content: { type: 'string' },
-        version_bump: { type: 'boolean' },
-      },
-      required: ['skill_name', 'content'],
-    },
-  },
-  {
-    name: 'obsidian_session_recall',
-    description: 'Alias para session_recall.',
-    inputSchema: {
-      type: 'object',
-      properties: {
-        query: { type: 'string' },
-        limit: { type: 'number' },
-      },
-      required: ['query'],
-    },
-  },
   // AI Dynamic Tools (GitHub Installer, Custom Tool Creator, Runner & Manager)
   {
     name: 'obsidian_tool_create',
@@ -325,20 +275,6 @@ const TOOLS = [
         description: { type: 'string', description: 'Descripción clara de la herramienta' },
         command: { type: 'string', description: 'Comando o script ejecutable para la herramienta' },
         type: { type: 'string', enum: ['cli', 'script'], description: 'Tipo de herramienta (por defecto cli)' }
-      },
-      required: ['name', 'description']
-    }
-  },
-  {
-    name: 'tool_create',
-    description: 'Alias para obsidian_tool_create.',
-    inputSchema: {
-      type: 'object',
-      properties: {
-        name: { type: 'string', description: 'Nombre de la herramienta' },
-        description: { type: 'string', description: 'Descripción de la herramienta' },
-        command: { type: 'string', description: 'Comando ejecutable' },
-        type: { type: 'string', description: 'Tipo de herramienta' }
       },
       required: ['name', 'description']
     }
@@ -357,29 +293,8 @@ const TOOLS = [
     }
   },
   {
-    name: 'tool_install',
-    description: 'Alias para obsidian_tool_install.',
-    inputSchema: {
-      type: 'object',
-      properties: {
-        repoUrl: { type: 'string', description: 'URL del repositorio de GitHub' },
-        name: { type: 'string', description: 'Nombre opcional' },
-        description: { type: 'string', description: 'Descripción opcional' }
-      },
-      required: ['repoUrl']
-    }
-  },
-  {
     name: 'obsidian_tool_list',
-    description: 'Lista todas las herramientas de IA disponibles e instaladas (búsqueda web, scraper, servidores MCP y herramientas CLI de GitHub).',
-    inputSchema: {
-      type: 'object',
-      properties: {}
-    }
-  },
-  {
-    name: 'tool_list',
-    description: 'Alias para obsidian_tool_list.',
+    description: 'Lista todas las herramientas de IA disponibles e instaladas (servidores MCP y herramientas CLI de GitHub).',
     inputSchema: {
       type: 'object',
       properties: {}
@@ -393,18 +308,6 @@ const TOOLS = [
       properties: {
         toolName: { type: 'string', description: 'Nombre o id de la herramienta a ejecutar' },
         args: { type: 'array', items: { type: 'string' }, description: 'Argumentos o parámetros para la herramienta' }
-      },
-      required: ['toolName']
-    }
-  },
-  {
-    name: 'tool_run',
-    description: 'Alias para obsidian_tool_run.',
-    inputSchema: {
-      type: 'object',
-      properties: {
-        toolName: { type: 'string', description: 'Nombre de la herramienta' },
-        args: { type: 'array', items: { type: 'string' }, description: 'Argumentos' }
       },
       required: ['toolName']
     }
@@ -587,7 +490,7 @@ async function executeTool(name, args) {
         return {
           content: [{
             type: 'text',
-            text: `✅ Memoria "${result.title}" guardada exitosamente en Obsidian:\n${result.path}`,
+            text: `Memoria "${result.title}" guardada exitosamente en Obsidian:\n${result.path}`,
           }],
         };
       }
@@ -976,7 +879,7 @@ rl.on('line', async (line) => {
         },
         serverInfo: {
           name: 'antigravity-obsidian-mcp',
-          version: '1.0.0',
+          version: '1.8.7',
         },
       },
     };

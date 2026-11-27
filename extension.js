@@ -5,7 +5,7 @@ const os = require('os');
 const { exec } = require('child_process');
 const { detectVaults, getActiveOrConfiguredVault } = require('./src/vault-detector');
 const syncEngine = require('./src/sync-engine');
-const { installSkillAndRules } = require('./src/skill-installer');
+const { installSkillAndRules, refreshBrainRule } = require('./src/skill-installer');
 
 let statusBarItem;
 let currentWebviewView = null;
@@ -120,7 +120,7 @@ async function promptSelectVault(onSuccess) {
     const config = vscode.workspace.getConfiguration('antigravityObsidian');
     const configuredLang = config.get('language') || 'auto';
     const configuredUser = config.get('userName') || '';
-    installSkillAndRules(selectedPath, { language: configuredLang, userName: configuredUser });
+    installSkillAndRules(selectedPath, { language: configuredLang, userName: configuredUser, skipSync: true });
     syncEngine.syncAll(selectedPath, getWorkspaceRoot(), { language: configuredLang, userName: configuredUser });
     updateStatusBar(newVault);
     if (onSuccess) onSuccess();
@@ -175,7 +175,7 @@ class ObsidianPanelProvider {
         case 'syncNow': {
           if (currentVault && currentVault.path) {
             syncEngine.syncAll(currentVault.path, currentRoot, { language: activeLang, userName: activeUser });
-            installSkillAndRules(currentVault.path, { language: activeLang, userName: activeUser });
+            refreshBrainRule(currentVault.path, { language: activeLang, userName: activeUser });
             updateStatusBar(currentVault);
             updateView();
             webviewView.webview.postMessage({ type: 'syncComplete' });
@@ -222,7 +222,7 @@ class ObsidianPanelProvider {
               personalityConfigured: true,
               forceUpdate: true
             });
-            installSkillAndRules(currentVault.path, {
+            refreshBrainRule(currentVault.path, {
               userCallsign: userCallsign || activeUser,
               aiName: aiName || 'Pedro',
               personality,
@@ -264,7 +264,7 @@ class ObsidianPanelProvider {
 
         case 'reinstallSkill': {
           if (currentVault && currentVault.path) {
-            installSkillAndRules(currentVault.path, { language: activeLang, userName: activeUser });
+            installSkillAndRules(currentVault.path, { language: activeLang, userName: activeUser, skipSync: true });
             vscode.window.showInformationMessage('Skill de Obsidian actualizada para todos los chats.');
             updateView();
           }
@@ -276,7 +276,7 @@ class ObsidianPanelProvider {
           await vscode.workspace.getConfiguration('antigravityObsidian').update('language', newLang, vscode.ConfigurationTarget.Global);
           if (currentVault && currentVault.path) {
             syncEngine.ensureSoulAndProfile(currentVault.path, { language: newLang, userName: activeUser, forceUpdate: true });
-            installSkillAndRules(currentVault.path, { language: newLang, userName: activeUser });
+            installSkillAndRules(currentVault.path, { language: newLang, userName: activeUser, skipSync: true });
             syncEngine.generateHub(currentVault.path, currentRoot, { language: newLang, userName: activeUser });
             updateView();
             vscode.window.showInformationMessage(newLang === 'en' ? 'Language switched to English. Soul, Profile, and AI rules updated.' : `Idioma cambiado a ${newLang.toUpperCase()}. Soul, Perfil y reglas de IA actualizadas.`);
@@ -298,7 +298,7 @@ class ObsidianPanelProvider {
 
           if (currentVault && currentVault.path) {
             syncEngine.ensureSoulAndProfile(currentVault.path, { language, userName, forceUpdate: true });
-            installSkillAndRules(currentVault.path, { proactiveLookup, autoSave, language, userName });
+            refreshBrainRule(currentVault.path, { proactiveLookup, autoSave, language, userName });
             syncEngine.generateHub(currentVault.path, currentRoot, { language, userName });
             vscode.window.showInformationMessage('Configuración de IA, idioma y perfil actualizados.');
             updateView();
@@ -1312,9 +1312,11 @@ function activate(context) {
       } catch (e) {}
     }
     installSkillAndRules(vault ? vault.path : null, {
-      personalityConfigured: pConfigured !== undefined ? !!pConfigured : undefined,
+      // Only propagate true from VS Code settings; never let default false override antigravity-obsidian.json or vault note
+      personalityConfigured: pConfigured === true ? true : undefined,
       language: pLang,
       userName: pUser,
+      skipSync: true,
     });
     if (vault && vault.exists) {
       syncEngine.syncAll(vault.path, workspaceRoot, { language: pLang, userName: pUser });
@@ -1460,7 +1462,7 @@ function activate(context) {
         personalityConfigured: true,
         forceUpdate: true
       });
-      installSkillAndRules(v.path, {
+      refreshBrainRule(v.path, {
         userCallsign: newCallsign.trim() || 'David',
         aiName: newAiName.trim() || 'Pedro',
         userName: newCallsign.trim() || 'David',
@@ -1481,7 +1483,7 @@ function activate(context) {
       const activeVault = getActiveOrConfiguredVault(vscode.workspace.getConfiguration('antigravityObsidian').get('vaultPath'));
       if (activeVault && activeVault.exists) {
         syncEngine.syncAll(activeVault.path, getWorkspaceRoot());
-        installSkillAndRules(activeVault.path);
+        refreshBrainRule(activeVault.path);
         updateStatusBar(activeVault);
         vscode.window.showInformationMessage(`Sincronización con Obsidian completada (${activeVault.name}).`);
       } else {
@@ -1674,7 +1676,7 @@ function activate(context) {
       await config.update('personality', saved.personality, vscode.ConfigurationTarget.Global);
       await config.update('personalityConfigured', true, vscode.ConfigurationTarget.Global);
 
-      installSkillAndRules(activeVault.path, {
+      refreshBrainRule(activeVault.path, {
         aiName: saved.aiName,
         userCallsign: saved.userCallsign,
         personality: saved.personality,

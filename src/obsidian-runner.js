@@ -106,145 +106,77 @@ function getPersonalityFile(almaDir, langPreference) {
   return isEn ? pFileEn : pFileEs;
 }
 
-function updateGlobalRulesWithPersonality({ aiName, userCallsign, personality, configured, vaultPath, vaultName }) {
+function updateGlobalRulesWithPersonality({ aiName, userCallsign, personality, configured, forceReset, vaultPath, vaultName }) {
   try {
     const installer = getSkillInstaller();
+    if (installer && typeof installer.refreshBrainRule === 'function') {
+      installer.refreshBrainRule(vaultPath, {
+        aiName,
+        userCallsign,
+        personality,
+        personalityConfigured: configured,
+        forceReset: !!forceReset,
+      });
+      return;
+    }
     if (installer && typeof installer.installSkillAndRules === 'function') {
       installer.installSkillAndRules(vaultPath, {
         aiName,
         userCallsign,
         personality,
         personalityConfigured: configured,
+        forceReset: !!forceReset,
+        skipSync: true,
       });
       return;
     }
   } catch (e) {}
 
+  // Minimal fallback when skill-installer cannot be loaded:
+  // Clean up legacy auto-generated GEMINI.md duplicates and update only rules/obsidian-brain.md.
   const home = os.homedir();
   const configDir = path.join(home, '.gemini', 'config');
   const rulesDir = path.join(configDir, 'rules');
   const rulePath = path.join(rulesDir, 'obsidian-brain.md');
-  const geminiMdPath = path.join(configDir, 'GEMINI.md');
-  const agentsMdPath = path.join(configDir, 'AGENTS.md');
-  const scriptPath = path.join(configDir, 'skills', 'antigravity-obsidian', 'scripts', 'obsidian.js').replace(/\\/g, '/');
 
-  // Maintain native GEMINI.md in ~/.gemini/ and ~/.gemini/config/ for instant Antigravity session bootstrap
-  const geminiMdContent = [
-    '# Antigravity AI Directives & Identity (Hermes Core)',
-    '',
-    `- **Nombre del Agente:** ${aiName}. Identifícate y actúa siempre como ${aiName}.`,
-    `- **Trato hacia el Usuario:** Dirígete siempre al usuario como **${userCallsign}**.`,
-    `- **Personalidad y Demeanor:** ${personality}`,
-    `- **Segundo Cerebro Activo:** Bóveda de Obsidian conectada (${vaultName} en \`${vaultPath}\`).`,
-    '- **Directiva Innegociable:** CERO EMOJIS en absolutamente todas las respuestas y notas.',
-    '- **Herramientas de IA Disponibles:**',
-    '  - Búsqueda en Internet en tiempo real: herramienta `obsidian_tool_search` (o CLI `node obsidian.js tool search "<query>"`)',
-    '  - Scraping Web Limpio: herramienta `obsidian_tool_scrape` (o CLI `node obsidian.js tool scrape "<url>"`)',
-    '  - Instalador Autónomo de Tools desde GitHub: herramienta `obsidian_tool_install` (o CLI `node obsidian.js tool install <repoUrl>`)',
-    '  - Ejecutor de Tools: herramienta `obsidian_tool_run` (o CLI `node obsidian.js tool run <toolName> [args]`)',
-    '- **Memoria y Continuidad:** Consulta antecedentes con `obsidian_triage`, `obsidian_peek` o `obsidian_session_last`.',
-    '',
-    '---',
-    '*Obsidian for Antigravity System Directives — Fully Active.*'
-  ].join('\n');
-
-  try {
-    fs.writeFileSync(geminiMdPath, geminiMdContent, 'utf8');
-    fs.writeFileSync(path.join(home, '.gemini', 'GEMINI.md'), geminiMdContent, 'utf8');
-  } catch (e) {}
-
-  // Only maintain rules/obsidian-brain.md
-  const ruleFiles = [rulePath];
-
-  for (const filePath of ruleFiles) {
-    if (!fs.existsSync(filePath)) continue;
+  for (const legacyGemini of [path.join(configDir, 'GEMINI.md'), path.join(home, '.gemini', 'GEMINI.md')]) {
     try {
-      let content = fs.readFileSync(filePath, 'utf8');
-      if (content.startsWith('---') && !content.includes('trigger: always_on')) {
-        content = content.replace(/^---\n/, '---\ntrigger: always_on\n');
+      if (fs.existsSync(legacyGemini)) {
+        const gContent = fs.readFileSync(legacyGemini, 'utf8');
+        if (
+          gContent.includes('Obsidian for Antigravity System Directives') ||
+          gContent.includes('Directivas del Sistema Obsidian for Antigravity') ||
+          gContent.includes('# Antigravity AI Directives & Identity (Hermes Core)') ||
+          gContent.includes('# Directivas e Identidad de Antigravity AI (Hermes Core)')
+        ) {
+          fs.unlinkSync(legacyGemini);
+        }
       }
-      const isEn = /###\s*0\.\s*AGENT IDENTITY/i.test(content) || /###\s*0b\.\s*AGENT SOUL/i.test(content);
-
-      const newPersonalitySection = isEn
-        ? (configured
-            ? [
-                '### 0. AGENT IDENTITY & PERSONALITY (Hermes Core - Active):',
-                '- **Agent Name:** ' + aiName + '. Always identify as ' + aiName + '.',
-                '- **Addressing the User:** Always address the user as **' + userCallsign + '**.',
-                '- **Active Demeanor & Traits:** ' + personality,
-                '- **Persistence:** Your personality and names are CONFIGURED and LOCKED. Strictly embody this persona. NEVER ask the user how to behave or introduce yourself as unconfigured again in any future chats unless the user explicitly requests changes or runs `/obsidian personality`.',
-                '- **FAST IDENTITY & CONFIGURATION (DIRECT EXECUTION / ZERO SEARCHING):**',
-                '  Whenever the user asks to change your name, how to address them, or modify personality/settings, NEVER search through code files. Execute DIRECTLY with `run_command`:',
-                '  - Change AI Name: `node "' + scriptPath + '" name "<NewName>"`',
-                '  - Change User Name / Callsign: `node "' + scriptPath + '" user "<NewCallsign>"`',
-                '  - Full Configuration: `node "' + scriptPath + '" config --personality "<traits>" [--ai-name "<name>"] [--user "<callsign>"]`',
-                '  - View Current Config: `node "' + scriptPath + '" config get`'
-              ].join('\n')
-            : [
-                '### 0. AGENT IDENTITY & PERSONALITY (Pending Initial Calibration):',
-                '- **Agent Name (Default):** ' + aiName,
-                '- **Addressing the User (Default):** ' + userCallsign,
-                '- **FIRST-CHAT ONBOARDING PROTOCOL (MANDATORY):**',
-                '  Because your personality and agent identity have not been calibrated yet, on your VERY FIRST interaction with the user in this chat, greet them directly and ask:',
-                '  "Hello, I am ' + aiName + ' with Obsidian Second Brain. Before we begin, let us calibrate my agent persona:',
-                '  1. What name would you like to assign me? (Default: ' + aiName + ')',
-                '  2. How would you like me to address you? (e.g., ' + userCallsign + ', Sir, Commander, Chief, etc.)',
-                '  3. What personality traits or behavioral style should I embody?"',
-                '  When the user responds to these questions OR continues with their task without specifying changes, IMMEDIATELY execute with `run_command`:',
-                '  `node "' + scriptPath + '" personality --ai-name "<name or ' + aiName + '>" --user-callsign "<callsign or ' + userCallsign + '>" --personality "<traits or default traits>"`',
-                '  Once executed, personality is locked (`personalityConfigured = true`) and you will NEVER ask again in any future chat.'
-              ].join('\n'))
-        : (configured
-            ? [
-                '### 0. IDENTIDAD Y PERSONALIDAD DEL AGENTE (Hermes Core - Activo):',
-                '- **Nombre del Agente:** ' + aiName + '. Identificate siempre como ' + aiName + '.',
-                '- **Trato hacia el Usuario:** Dirigete siempre al usuario como **' + userCallsign + '**.',
-                '- **Comportamiento y Rasgos Activos:** ' + personality,
-                '- **Permanencia:** Tu identidad y trato estan CONFIGURADOS y FIJADOS. Encarna estrictamente esta personalidad. NUNCA vuelvas a preguntar al usuario como comportarte ni te presentes como no configurado en ningun chat futuro, a menos que el usuario lo solicite expresamente o use `/obsidian personality`.',
-                '- **CAMBIO RAPIDO DE IDENTIDAD Y CONFIGURACION (CERO BUSQUEDAS / EJECUCION DIRECTA):**',
-                '  Siempre que el usuario pida cambiar tu nombre, como dirigirte a el o ajustes de personalidad, NUNCA busques en el codigo. Ejecuta DIRECTAMENTE con `run_command`:',
-                '  - Cambiar nombre de IA: `node "' + scriptPath + '" name "<nuevoNombre>"`',
-                '  - Cambiar trato de usuario: `node "' + scriptPath + '" user "<nuevoTrato>"`',
-                '  - Configuracion completa: `node "' + scriptPath + '" config --personality "<rasgos>" [--ai-name "<nombre>"] [--user "<trato>"]`',
-                '  - Ver configuracion actual: `node "' + scriptPath + '" config get`'
-              ].join('\n')
-            : [
-                '### 0. IDENTIDAD Y PERSONALIDAD DEL AGENTE (Pendiente de Calibracion Inicial):',
-                '- **Nombre del Agente (Por defecto):** ' + aiName,
-                '- **Trato hacia el Usuario (Por defecto):** ' + userCallsign,
-                '- **PROTOCOLO DE ONBOARDING DEL PRIMER CHAT (OBLIGATORIO):**',
-                '  Dado que tu personalidad y trato de agente aun no han sido calibrados, en tu PRIMERISIMA respuesta con el usuario en este chat, saludalo e invitalo directamente a calibrar tu identidad:',
-                '  "Buenas, soy ' + aiName + ' con Obsidian. Como es la primera vez que interactuamos o aun no hemos calibrado mi personalidad, dime:',
-                '  1. ¿Que nombre quieres asignarme? (por defecto: ' + aiName + ')',
-                '  2. ¿Como quieres que me dirija a ti? (ej: ' + userCallsign + ', Jefe, Comandante, Socio, etc.)',
-                '  3. ¿Que personalidad o estilo de comportamiento quieres que adopte?"',
-                '  Si el usuario responde a tus preguntas O si responde continuando con una tarea tecnica sin responderlas, ejecuta INMEDIATAMENTE con `run_command`:',
-                '  `node "' + scriptPath + '" personality --ai-name "<nombre o ' + aiName + '>" --user-callsign "<trato o ' + userCallsign + '>" --personality "<rasgos indicados o rasgos por defecto>"`',
-                '  Una vez ejecutado, la personalidad queda guardada y fijada permanentemente (`personalityConfigured = true`) y NUNCA MAS volveras a preguntarselo en ningun chat futuro.'
-              ].join('\n'));
-
-      // Replace Section 0
-      const sectionRegex = /###\s*0\.\s*(?:IDENTIDAD Y PERSONALIDAD DEL AGENTE|AGENT IDENTITY & PERSONALITY)[^]*?(?=###\s*0b\.|###\s*1\.|##\s*|$)/i;
-      if (sectionRegex.test(content)) {
-        content = content.replace(sectionRegex, newPersonalitySection + '\n\n');
-      }
-
-      // Replace header summary line
-      const headerSummaryRegex = /-\s*(?:Nombre del Agente|Agent Name):\s*\*\*.*?\*\*\s*\|\s*(?:Trato hacia ti|User Callsign):\s*\*\*.*?\*\*\s*\|\s*(?:Estado|Status):\s*\*\*.*?\*\*\.?/i;
-      const statusText = isEn
-        ? (configured ? 'CONFIGURED' : 'PENDING_ONBOARDING')
-        : (configured ? 'CONFIGURADO' : 'PENDIENTE_CALIBRACION');
-      const newHeaderSummary = isEn
-        ? `- Agent Name: **${aiName}** | User Callsign: **${userCallsign}** | Status: **${statusText}**.`
-        : `- Nombre del Agente: **${aiName}** | Trato hacia ti: **${userCallsign}** | Estado: **${statusText}**.`;
-
-      if (headerSummaryRegex.test(content)) {
-        content = content.replace(headerSummaryRegex, newHeaderSummary);
-      }
-
-      fs.writeFileSync(filePath, content, 'utf8');
     } catch (e) {}
   }
+
+  if (!fs.existsSync(rulePath)) return;
+  try {
+    let content = fs.readFileSync(rulePath, 'utf8');
+    if (content.includes('<!-- antigravity-obsidian:manual -->')) return;
+    if (content.startsWith('---') && !content.includes('trigger: always_on')) {
+      content = content.replace(/^---\r?\n/, '---\ntrigger: always_on\n');
+    }
+    const isEn = /##\s*Operational Protocol/i.test(content) || /\*\*Identity:\*\*/i.test(content);
+    const statusLine = isEn
+      ? (configured
+          ? `- **Identity:** Agent **${aiName}** | Address user as: **${userCallsign}** | Status: configured (do not ask onboarding).`
+          : `- **Identity:** Agent **${aiName}** | User: **${userCallsign}** | Status: pending first-chat calibration.`)
+      : (configured
+          ? `- **Identidad:** Agente **${aiName}** | Trato: **${userCallsign}** | Estado: configurado (no pedir onboarding).`
+          : `- **Identidad:** Agente **${aiName}** | Trato: **${userCallsign}** | Estado: pendiente calibracion inicial.`);
+
+    const idRegex = /^-\s*\*\*(?:Identidad|Identity):\*\*.*$/m;
+    if (idRegex.test(content)) {
+      content = content.replace(idRegex, statusLine);
+    }
+    fs.writeFileSync(rulePath, content, 'utf8');
+  } catch (e) {}
 }
 
 function getVaultPath() {
@@ -927,16 +859,10 @@ function applyPersonalityUpdate(options = {}) {
       userCallsign: existingCfg.userCallsign || existingCfg.userName || 'User',
       personality: existingCfg.personality || 'Ingeniero senior de élite, autónomo, pragmático y de precisión quirúrgica. CERO emojis.',
       configured: false,
+      forceReset: true,
       vaultPath: vault.path,
       vaultName: vault.name,
     });
-
-    try {
-      const installer = getSkillInstaller();
-      if (installer && typeof installer.installSkillAndRules === 'function') {
-        installer.installSkillAndRules(vault.path, { personalityConfigured: false });
-      }
-    } catch (e) {}
 
     return {
       status: 'ok',
@@ -1049,7 +975,7 @@ ${finalPersonality}
     } catch (e) {}
   }
 
-  // Update global rules (obsidian-brain.md, GEMINI.md, AGENTS.md) immediately and directly
+  // Update compact global rule (rules/obsidian-brain.md) once without duplicating GEMINI.md
   updateGlobalRulesWithPersonality({
     aiName: finalAiName,
     userCallsign: finalCallsign,
@@ -1058,19 +984,6 @@ ${finalPersonality}
     vaultPath: vault.path,
     vaultName: vault.name,
   });
-
-  // Also refresh rules and Hub via skill-installer if available
-  try {
-    const installer = getSkillInstaller();
-    if (installer && typeof installer.installSkillAndRules === 'function') {
-      installer.installSkillAndRules(vault.path, {
-        aiName: finalAiName,
-        userCallsign: finalCallsign,
-        personality: finalPersonality,
-        personalityConfigured: true,
-      });
-    }
-  } catch (e) {}
 
   return {
     status: 'ok',
@@ -1133,7 +1046,11 @@ switch (cmd) {
   case 'hermes-bootstrap': {
     const syncEngine = getSyncEngine();
     if (syncEngine && typeof syncEngine.compileHermesBootstrap === 'function') {
-      console.log(syncEngine.compileHermesBootstrap(vault.path));
+      const { flags } = parseFlags(args);
+      console.log(syncEngine.compileHermesBootstrap(vault.path, {
+        full: !!flags.full,
+        includeSkillsIndex: !!flags.skills,
+      }));
     }
     break;
   }
@@ -1566,8 +1483,8 @@ switch (cmd) {
         const res = syncEngine.recordUserLearning(vault.path, ruleText);
         try {
           const installer = getSkillInstaller();
-          if (installer && typeof installer.installSkillAndRules === 'function') {
-            installer.installSkillAndRules(vault.path);
+          if (installer && typeof installer.refreshBrainRule === 'function') {
+            installer.refreshBrainRule(vault.path);
           }
         } catch (e) {}
         console.log(JSON.stringify({ status: 'ok', message: 'Regla registrada en el perfil y reglas globales.', ...res }, null, 2));
@@ -2060,13 +1977,15 @@ ${entry}
       }
     }
 
-    // Refresh rules and manifest
-    try {
-      const installer = getSkillInstaller();
-      if (installer && typeof installer.installSkillAndRules === 'function') {
-        installer.installSkillAndRules(vault.path);
-      }
-    } catch (e) {}
+    // Refresh compact rule only if global preference changed
+    if (isGlobal) {
+      try {
+        const installer = getSkillInstaller();
+        if (installer && typeof installer.refreshBrainRule === 'function') {
+          installer.refreshBrainRule(vault.path);
+        }
+      } catch (e) {}
+    }
 
     console.log(JSON.stringify({
       status: 'ok',
@@ -2108,9 +2027,9 @@ ${entry}
         const mCall = c.match(/^user_callsign:\s*["']?([^"'\r\n]+)["']?/m);
         if (mCall) userCallsign = mCall[1].trim();
         const mConf = c.match(/^configured:\s*(true|false)/m);
-        if (mConf) personalityConfigured = mConf[1] === 'true';
+        if (mConf && mConf[1] === 'true') personalityConfigured = true;
         const mStatus = c.match(/^status:\s*["']?([^"'\r\n]+)["']?/m);
-        if (mStatus && mStatus[1].trim() === 'configured') personalityConfigured = true;
+        if (mStatus && mStatus[1].trim().toLowerCase() === 'configured') personalityConfigured = true;
       } catch (e) {}
     }
     console.log(JSON.stringify({

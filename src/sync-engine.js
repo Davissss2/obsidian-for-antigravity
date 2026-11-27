@@ -358,10 +358,12 @@ function updateBoundedMemory(vaultPath, target, operation, content) {
     } catch (e) {}
   }
 
-  // Refresh bootstrap rule in Antigravity
+  // Refresh compact bootstrap rule in Antigravity (lightweight: rule only, no full reinstall/syncAll)
   try {
-    const { installSkillAndRules } = require('./skill-installer');
-    installSkillAndRules(vaultPath);
+    const { refreshBrainRule } = require('./skill-installer');
+    if (typeof refreshBrainRule === 'function') {
+      refreshBrainRule(vaultPath);
+    }
   } catch (e) {}
 
   return {
@@ -371,7 +373,7 @@ function updateBoundedMemory(vaultPath, target, operation, content) {
     current_chars: newContent.length,
     limit,
     remainingChars: limit - newContent.length,
-    message: `Memoria ${fileName} actualizada correctamente (${newContent.length}/${limit} chars). Bootstrap refrescado.`,
+    message: `Memoria ${fileName} actualizada correctamente (${newContent.length}/${limit} chars).`,
   };
 }
 
@@ -520,12 +522,6 @@ ${finalMarkdown}
     fs.writeFileSync(skillMdPath, antigravitySkillMd, 'utf8');
   } catch (e) {}
 
-  // Refresh bootstrap
-  try {
-    const { installSkillAndRules } = require('./skill-installer');
-    installSkillAndRules(vaultPath);
-  } catch (e) {}
-
   return {
     isError: false,
     skillName: safeName,
@@ -597,78 +593,97 @@ function sessionRecall(vaultPath, query, limit = 5) {
   };
 }
 
-function compileHermesBootstrap(vaultPath) {
+function extractCompactMarkdownBody(raw, maxChars = 1200) {
+  if (!raw || typeof raw !== 'string') return '';
+  let text = raw.replace(/^---[\s\S]*?---\r?\n?/, '').trim();
+  const lines = text.split(/\r?\n/);
+  const filtered = [];
+  for (const line of lines) {
+    const trimmed = line.trim();
+    if (!trimmed) continue;
+    // Skip top-level titles and generic boilerplate headings/lines
+    if (/^#\s+/.test(trimmed)) continue;
+    if (/^##\s+(?:System & Infrastructure Facts|Hechos Consolidados del Entorno|Preferencias y Comunicaci[oó]n|Preferences & Dialectics)\s*$/i.test(trimmed)) continue;
+    if (/^-\s*\*\*(?:Agent Platform|Plataforma|Architecture|Arquitectura|Rule|Regla Operativa):\*\*/i.test(trimmed)) continue;
+    filtered.push(trimmed);
+  }
+  const joined = filtered.join('\n').trim();
+  if (!joined) return '';
+  if (joined.length <= maxChars) return joined;
+  return joined.slice(0, Math.max(0, maxChars - 3)).trimEnd() + '...';
+}
+
+function compileHermesBootstrap(vaultPath, options = {}) {
   if (!vaultPath || !fs.existsSync(vaultPath)) {
     return '';
   }
   ensureVaultStructure(vaultPath);
 
-  const soulFile = path.join(vaultPath, '00_Agente', 'SOUL.md');
+  const includeSkillsIndex = options.includeSkillsIndex === true;
+  const full = options.full === true;
+  const maxChars = typeof options.maxChars === 'number' && options.maxChars > 0 ? options.maxChars : 1500;
+
   const userFile = path.join(vaultPath, '00_Agente', 'USER.md');
   const memoryFile = path.join(vaultPath, '00_Agente', 'MEMORY.md');
 
-  const soulText = fs.existsSync(soulFile) ? fs.readFileSync(soulFile, 'utf8').trim() : 'Senior autonomous engineer, pragmatic, zero fluff.';
-  const userText = fs.existsSync(userFile) ? fs.readFileSync(userFile, 'utf8').trim() : 'User Profile: Direct technical communication, zero emojis.';
-  const memText = fs.existsSync(memoryFile) ? fs.readFileSync(memoryFile, 'utf8').trim() : 'Core Memory: Hermes Closed Learning Loop active.';
+  const userRaw = fs.existsSync(userFile) ? fs.readFileSync(userFile, 'utf8').trim() : '';
+  const memRaw = fs.existsSync(memoryFile) ? fs.readFileSync(memoryFile, 'utf8').trim() : '';
 
-  const userChars = userText.length;
-  const memChars = memText.length;
-
-  // Scan 01_Skills/
-  const skillsIndexLines = [];
-  const skillsDir = path.join(vaultPath, '01_Skills');
-  if (fs.existsSync(skillsDir)) {
-    try {
-      const sFiles = fs.readdirSync(skillsDir).filter(f => f.endsWith('.md'));
-      for (const sf of sFiles) {
-        try {
-          const sContent = fs.readFileSync(path.join(skillsDir, sf), 'utf8');
-          const sName = sf.replace(/\.md$/, '');
-          const tMatch = sContent.match(/^triggers:\s*(\[.*?\]|[^\r\n]+)/m);
-          let triggerInfo = '';
-          if (tMatch) triggerInfo = ` (triggers: ${tMatch[1].trim()})`;
-          const vMatch = sContent.match(/^version:\s*([0-9.]+)/m);
-          const vStr = vMatch ? `v${vMatch[1]}` : '';
-          skillsIndexLines.push(`- ${sName} ${vStr}${triggerInfo}`);
-        } catch (e) {}
-      }
-    } catch (e) {}
+  // Default compact mode: ONLY Core Memory facts (no SOUL repeat, no 49-skill index bloat)
+  if (!full) {
+    const memBody = extractCompactMarkdownBody(memRaw, maxChars);
+    if (!includeSkillsIndex) {
+      return memBody;
+    }
+    const skillsDir = path.join(vaultPath, '01_Skills');
+    const skillNames = fs.existsSync(skillsDir)
+      ? fs.readdirSync(skillsDir).filter(f => f.endsWith('.md') && !f.startsWith('00')).map(f => f.replace(/\.md$/, ''))
+      : [];
+    const skillsLine = skillNames.length > 0 ? `\nSkills (${skillNames.length}): ${skillNames.join(', ')}` : '';
+    return (memBody + skillsLine).trim();
   }
 
-  if (skillsIndexLines.length === 0) {
-    const globalSkillsDir = path.join(os.homedir(), '.gemini', 'config', 'skills');
-    if (fs.existsSync(globalSkillsDir)) {
+  // Full diagnostic mode (explicitly requested via CLI --full)
+  const soulFile = path.join(vaultPath, '00_Agente', 'SOUL.md');
+  const soulText = fs.existsSync(soulFile) ? fs.readFileSync(soulFile, 'utf8').trim() : 'Senior autonomous engineer, pragmatic, zero fluff.';
+  const userText = userRaw || 'User Profile: Direct technical communication, zero emojis.';
+  const memText = memRaw || 'Core Memory: Hermes Closed Learning Loop active.';
+
+  const sections = [
+    '[HERMES BOOTSTRAP]',
+    '-- SOUL',
+    soulText,
+    '',
+    `-- USER PROFILE [${userText.length}/${HERMES_USER_MAX_CHARS} chars]`,
+    userText,
+    '',
+    `-- CORE MEMORY [${memText.length}/${HERMES_MEMORY_MAX_CHARS} chars]`,
+    memText,
+  ];
+
+  if (includeSkillsIndex) {
+    const skillsIndexLines = [];
+    const skillsDir = path.join(vaultPath, '01_Skills');
+    if (fs.existsSync(skillsDir)) {
       try {
-        const dirs = fs.readdirSync(globalSkillsDir, { withFileTypes: true });
-        for (const d of dirs) {
-          if (d.isDirectory() && !d.name.includes('obsidian')) {
-            skillsIndexLines.push(`- ${d.name}: Playbook ejecutable bajo demanda.`);
-          }
+        const sFiles = fs.readdirSync(skillsDir).filter(f => f.endsWith('.md') && !f.startsWith('00'));
+        for (const sf of sFiles) {
+          try {
+            const sContent = fs.readFileSync(path.join(skillsDir, sf), 'utf8');
+            const sName = sf.replace(/\.md$/, '');
+            const tMatch = sContent.match(/^triggers:\s*(\[.*?\]|[^\r\n]+)/m);
+            const triggerInfo = tMatch ? ` (triggers: ${tMatch[1].trim()})` : '';
+            const vMatch = sContent.match(/^version:\s*([0-9.]+)/m);
+            const vStr = vMatch ? `v${vMatch[1]}` : '';
+            skillsIndexLines.push(`- ${sName} ${vStr}${triggerInfo}`);
+          } catch (e) {}
         }
       } catch (e) {}
     }
+    sections.push('', '-- SKILLS INDEX (on-demand via skill_get)', skillsIndexLines.length > 0 ? skillsIndexLines.join('\n') : '- (none)');
   }
 
-  const skillsIndexStr = skillsIndexLines.length > 0
-    ? skillsIndexLines.join('\n')
-    : '- (No hay skills guardadas aún en 01_Skills/)';
-
-  return [
-    '══════════════════════════════════════════════════════════════',
-    '[SYSTEM BOOTSTRAP: HERMES MEMORY ACTIVE]',
-    '-- SOUL (Identidad y Directivas)',
-    soulText,
-    '',
-    `-- USER PROFILE [${userChars}/${HERMES_USER_MAX_CHARS} chars]`,
-    userText,
-    '',
-    `-- CORE MEMORY [${memChars}/${HERMES_MEMORY_MAX_CHARS} chars]`,
-    memText,
-    '',
-    '-- SKILLS INDEX (Carga bajo demanda vía skill_get)',
-    skillsIndexStr,
-    '══════════════════════════════════════════════════════════════',
-  ].join('\n');
+  return sections.join('\n');
 }
 
 function getHermesQuotas(vaultPath) {
@@ -929,8 +944,11 @@ function resolvePersonality(vaultPath, explicitOptions = {}) {
   if (explicitOptions.personality && typeof explicitOptions.personality === 'string' && explicitOptions.personality.trim()) {
     personality = explicitOptions.personality.trim();
   }
-  if (explicitOptions.personalityConfigured !== undefined) {
-    configured = !!explicitOptions.personalityConfigured;
+  const isExplicitReset = explicitOptions.forceReset === true && explicitOptions.personalityConfigured === false;
+  if (explicitOptions.personalityConfigured === true) {
+    configured = true;
+  } else if (isExplicitReset) {
+    configured = false;
   }
 
   const home = os.homedir();
@@ -941,8 +959,8 @@ function resolvePersonality(vaultPath, explicitOptions = {}) {
       if (!aiName && cfg.aiName) aiName = cfg.aiName.trim();
       if (!userCallsign && cfg.userCallsign) userCallsign = cfg.userCallsign.trim();
       if (!personality && cfg.personality) personality = cfg.personality.trim();
-      if (explicitOptions.personalityConfigured === undefined && cfg.personalityConfigured !== undefined) {
-        if (cfg.personalityConfigured) configured = true;
+      if (!isExplicitReset && (cfg.personalityConfigured === true || cfg.personalityConfigured === 'true')) {
+        configured = true;
       }
     } catch (e) {}
   }
@@ -985,11 +1003,11 @@ function resolvePersonality(vaultPath, explicitOptions = {}) {
           const m = content.match(/##\s*1\.\s*(?:Arquetipo y Rasgos de Personalidad|Archetype & Personality Traits)[^\r\n]*\r?\n([\s\S]*?)(?:---|\n##|$)/i);
           if (m && m[1].trim()) personality = m[1].trim();
         }
-        if (!configured && explicitOptions.personalityConfigured !== false) {
+        if (!configured && !isExplicitReset) {
           const mStatus = content.match(/^status:\s*["']?([^"'\r\n]+)["']?/m);
           const mConfigured = content.match(/^configured:\s*(true|false)/m);
           if (mConfigured && mConfigured[1] === 'true') configured = true;
-          else if (mStatus && mStatus[1].trim() === 'configured') configured = true;
+          else if (mStatus && mStatus[1].trim().toLowerCase() === 'configured') configured = true;
         }
       } catch (e) {}
     }
@@ -1118,9 +1136,9 @@ ${configured ? '- **Permanencia**: La personalidad está fijada de forma permane
       cfg.aiName = aiName;
       cfg.userCallsign = userCallsign;
       cfg.personality = personality;
-      if (options.personalityConfigured === false) {
+      if (options.forceReset === true && options.personalityConfigured === false) {
         cfg.personalityConfigured = false;
-      } else if (configured || cfg.personalityConfigured) {
+      } else if (configured || cfg.personalityConfigured === true || cfg.personalityConfigured === 'true') {
         cfg.personalityConfigured = true;
       }
       cfg.lastUpdated = new Date().toISOString();
@@ -1133,10 +1151,12 @@ ${configured ? '- **Permanencia**: La personalidad está fijada de forma permane
 
 function savePersonality(vaultPath, data = {}, options = {}) {
   if (!vaultPath || !fs.existsSync(vaultPath)) return null;
+  const isReset = data.configured === false;
   const merged = {
     ...options,
     ...data,
     personalityConfigured: data.configured !== undefined ? !!data.configured : true,
+    forceReset: isReset ? true : !!options.forceReset,
     forceUpdate: true,
   };
   return ensurePersonality(vaultPath, merged);
