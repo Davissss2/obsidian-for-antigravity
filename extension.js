@@ -90,9 +90,12 @@ const SVGS = {
 
 function runObsidianCli(cliArgs, cwd) {
   return new Promise((resolve, reject) => {
-    const scriptPath = path.join(os.homedir(), '.gemini', 'config', 'skills', 'antigravity-obsidian', 'scripts', 'obsidian.js');
+    const pluginScriptPath = path.join(os.homedir(), '.gemini', 'config', 'plugins', 'antigravity-obsidian', 'scripts', 'obsidian.js');
+    const legacyScriptPath = path.join(os.homedir(), '.gemini', 'config', 'skills', 'antigravity-obsidian', 'scripts', 'obsidian.js');
     const runnerSource = path.join(__dirname, 'src', 'obsidian-runner.js');
-    const targetScript = fs.existsSync(scriptPath) ? scriptPath : runnerSource;
+    const targetScript = fs.existsSync(pluginScriptPath)
+      ? pluginScriptPath
+      : (fs.existsSync(legacyScriptPath) ? legacyScriptPath : runnerSource);
     const cmd = `node "${targetScript}" ${cliArgs}`;
     exec(cmd, { cwd: cwd || getWorkspaceRoot() || process.cwd() }, (err, stdout, stderr) => {
       if (err) return reject(new Error(stderr || stdout || (err && err.message) || 'Error ejecutando CLI'));

@@ -13,7 +13,7 @@ const skillInstaller = require('./skill-installer');
  */
 
 const PLUGIN_ID = 'antigravity-obsidian';
-const PLUGIN_VERSION = '1.9.1';
+const PLUGIN_VERSION = '1.9.2';
 
 function getPluginDir() {
   return path.join(os.homedir(), '.gemini', 'config', 'plugins', PLUGIN_ID);
@@ -72,17 +72,9 @@ function deduplicateLooseGlobalArtifacts(configDir) {
   const removedGemini = skillInstaller.cleanupLegacyGeminiMd(configDir);
   cleaned.push(...removedGemini);
 
-  // 2. Remove loose managed rules/obsidian-brain.md (preserve user manual rules)
-  const looseRule = path.join(configDir, 'rules', 'obsidian-brain.md');
-  if (fs.existsSync(looseRule)) {
-    try {
-      const content = fs.readFileSync(looseRule, 'utf8');
-      if (!content.includes(skillInstaller.MANUAL_RULE_MARKER)) {
-        fs.unlinkSync(looseRule);
-        cleaned.push(looseRule);
-      }
-    } catch (e) {}
-  }
+  // 2 & 4. Archive loose rules/obsidian-brain.md to _disabled_backup/ and delete duplicate config/skills/antigravity-obsidian/
+  const removedLoose = skillInstaller.cleanupLoosePluginDuplicates(configDir);
+  cleaned.push(...removedLoose);
 
   // 3. Remove duplicate antigravity-obsidian entry in global mcp_config.json (preserve all other servers)
   const globalMcpPath = path.join(configDir, 'mcp_config.json');
@@ -98,15 +90,6 @@ function deduplicateLooseGlobalArtifacts(configDir) {
         fs.writeFileSync(globalMcpPath, JSON.stringify(parsed, null, 2), 'utf8');
         cleaned.push(`${globalMcpPath}#${PLUGIN_ID}`);
       }
-    } catch (e) {}
-  }
-
-  // 4. Remove duplicate loose SKILL.md (keep scripts/obsidian.js intact for existing CLI paths)
-  const looseSkillMd = path.join(configDir, 'skills', PLUGIN_ID, 'SKILL.md');
-  if (fs.existsSync(looseSkillMd)) {
-    try {
-      fs.unlinkSync(looseSkillMd);
-      cleaned.push(looseSkillMd);
     } catch (e) {}
   }
 
@@ -155,17 +138,6 @@ function installAntigravityPlugin(targetVaultPath = null, options = {}) {
       }
     }
   }
-
-  // Also keep legacy scripts/obsidian.js path synced so existing shell aliases/commands work
-  const legacyScriptsDir = path.join(configDir, 'skills', PLUGIN_ID, 'scripts');
-  try {
-    if (!fs.existsSync(legacyScriptsDir)) fs.mkdirSync(legacyScriptsDir, { recursive: true });
-    for (const [srcName, destName] of filesToCopy) {
-      const srcPath = path.join(__dirname, srcName);
-      const destPath = path.join(legacyScriptsDir, destName);
-      if (fs.existsSync(srcPath)) fs.copyFileSync(srcPath, destPath);
-    }
-  } catch (e) {}
 
   // 2. Write plugin.json manifest
   const pluginManifest = {

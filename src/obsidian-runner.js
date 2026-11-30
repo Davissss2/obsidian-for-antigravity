@@ -133,11 +133,13 @@ function updateGlobalRulesWithPersonality({ aiName, userCallsign, personality, c
   } catch (e) {}
 
   // Minimal fallback when skill-installer cannot be loaded:
-  // Clean up legacy auto-generated GEMINI.md duplicates and update only rules/obsidian-brain.md.
+  // Clean up legacy auto-generated GEMINI.md duplicates and update active rule (plugin AGENTS.md first).
   const home = os.homedir();
   const configDir = path.join(home, '.gemini', 'config');
-  const rulesDir = path.join(configDir, 'rules');
-  const rulePath = path.join(rulesDir, 'obsidian-brain.md');
+  const pluginDir = path.join(configDir, 'plugins', 'antigravity-obsidian');
+  const rulePath = fs.existsSync(path.join(pluginDir, 'plugin.json'))
+    ? path.join(pluginDir, 'rules', 'AGENTS.md')
+    : path.join(configDir, 'rules', 'obsidian-brain.md');
 
   for (const legacyGemini of [path.join(configDir, 'GEMINI.md'), path.join(home, '.gemini', 'GEMINI.md')]) {
     try {

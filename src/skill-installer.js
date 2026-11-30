@@ -86,6 +86,44 @@ function cleanupLegacyGeminiMd(configDir = getGlobalConfigDir()) {
   return removed;
 }
 
+/**
+ * Cleans up loose legacy duplicates when native plugin mode is active:
+ * - Moves loose rules/obsidian-brain.md (unless marked manual) to _disabled_backup/rules/
+ * - Deletes duplicate loose skills/antigravity-obsidian/ directory completely
+ */
+function cleanupLoosePluginDuplicates(configDir = getGlobalConfigDir()) {
+  const cleaned = [];
+
+  const looseRule = path.join(configDir, 'rules', 'obsidian-brain.md');
+  if (fs.existsSync(looseRule)) {
+    try {
+      const content = fs.readFileSync(looseRule, 'utf8');
+      if (!content.includes(MANUAL_RULE_MARKER)) {
+        const backupRulesDir = path.join(configDir, '_disabled_backup', 'rules');
+        const backupRulePath = path.join(backupRulesDir, 'obsidian-brain.md');
+        try {
+          if (!fs.existsSync(backupRulesDir)) fs.mkdirSync(backupRulesDir, { recursive: true });
+          fs.copyFileSync(looseRule, backupRulePath);
+          fs.unlinkSync(looseRule);
+        } catch (e) {
+          try { fs.unlinkSync(looseRule); } catch (e2) {}
+        }
+        cleaned.push(looseRule);
+      }
+    } catch (e) {}
+  }
+
+  const looseSkillDir = path.join(configDir, 'skills', 'antigravity-obsidian');
+  if (fs.existsSync(looseSkillDir)) {
+    try {
+      fs.rmSync(looseSkillDir, { recursive: true, force: true });
+      cleaned.push(looseSkillDir);
+    } catch (e) {}
+  }
+
+  return cleaned;
+}
+
 function installMcpSchemas() {
   const pathsInfo = syncEngine.getAntigravityPaths();
   const mcpBaseDirs = Array.isArray(pathsInfo.mcpDirs) && pathsInfo.mcpDirs.length > 0
@@ -423,17 +461,22 @@ function refreshBrainRule(targetVaultPath, options = {}) {
 
   fs.writeFileSync(bridgeConfigPath, JSON.stringify(bridgeConfig, null, 2), 'utf8');
   cleanupLegacyGeminiMd(configDir);
+  if (pluginRulePath) {
+    cleanupLoosePluginDuplicates(configDir);
+  }
 
+  let existingRule = null;
   let skippedManualRule = false;
-  if (!options.forceRuleOverwrite && fs.existsSync(rulePath)) {
+  if (fs.existsSync(rulePath)) {
     try {
-      const existingRule = fs.readFileSync(rulePath, 'utf8');
-      if (state.manualRule || existingRule.includes(MANUAL_RULE_MARKER)) {
+      existingRule = fs.readFileSync(rulePath, 'utf8');
+      if (!options.forceRuleOverwrite && (state.manualRule || existingRule.includes(MANUAL_RULE_MARKER))) {
         skippedManualRule = true;
       }
     } catch (e) {}
   }
 
+  let ruleUpdated = false;
   if (!skippedManualRule) {
     const coreMemorySnippet = vaultPath
       ? syncEngine.compileHermesBootstrap(vaultPath, { compact: true, includeSkillsIndex: false, maxChars: 1200 })
@@ -453,13 +496,17 @@ function refreshBrainRule(targetVaultPath, options = {}) {
       coreMemorySnippet,
     });
 
-    fs.writeFileSync(rulePath, ruleContent, 'utf8');
+    if (existingRule !== ruleContent) {
+      fs.writeFileSync(rulePath, ruleContent, 'utf8');
+      ruleUpdated = true;
+    }
   }
 
   return {
     vaultName,
     vaultPath,
     rulePath,
+    ruleUpdated,
     pluginMode: !!pluginRulePath,
     skippedManualRule,
     userName: state.userName,
@@ -655,6 +702,7 @@ module.exports = {
   installSkillAndRules,
   refreshBrainRule,
   cleanupLegacyGeminiMd,
+  cleanupLoosePluginDuplicates,
   installMcpSchemas,
   MANUAL_RULE_MARKER,
 };

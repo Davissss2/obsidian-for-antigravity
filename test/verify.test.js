@@ -124,7 +124,11 @@ async function main() {
   }), 'utf8');
   fs.writeFileSync(path.join(cfgDir, 'GEMINI.md'), '# Directivas e Identidad de Antigravity AI (Hermes Core)\n*Directivas del Sistema Obsidian for Antigravity*', 'utf8');
   fs.writeFileSync(path.join(fakeHome, '.gemini', 'GEMINI.md'), '# Directivas e Identidad de Antigravity AI (Hermes Core)\n*Directivas del Sistema Obsidian for Antigravity*', 'utf8');
-  fs.writeFileSync(path.join(cfgDir, 'rules', 'obsidian-brain.md'), '---\ntrigger: always_on\n---\nOld rule', 'utf8');
+  fs.writeFileSync(path.join(cfgDir, 'rules', 'obsidian-brain.md'), '---\ntrigger: always_on\n---\n' + 'Legacy bloated rule '.repeat(1400), 'utf8');
+  const looseSkillScripts = path.join(cfgDir, 'skills', 'antigravity-obsidian', 'scripts');
+  fs.mkdirSync(looseSkillScripts, { recursive: true });
+  fs.writeFileSync(path.join(cfgDir, 'skills', 'antigravity-obsidian', 'SKILL.md'), '---\nname: antigravity-obsidian\n---\nOld skill', 'utf8');
+  fs.writeFileSync(path.join(looseSkillScripts, 'obsidian.js'), '// old runner', 'utf8');
   fs.writeFileSync(path.join(cfgDir, 'mcp_config.json'), JSON.stringify({
     mcpServers: {
       'other-mcp': { command: 'node', args: ['other.js'] },
@@ -145,13 +149,22 @@ async function main() {
   assert.strictEqual(fs.existsSync(path.join(cfgDir, 'GEMINI.md')), false);
   assert.strictEqual(fs.existsSync(path.join(fakeHome, '.gemini', 'GEMINI.md')), false);
   assert.strictEqual(fs.existsSync(path.join(cfgDir, 'rules', 'obsidian-brain.md')), false);
+  assert.strictEqual(fs.existsSync(path.join(cfgDir, '_disabled_backup', 'rules', 'obsidian-brain.md')), true);
+  assert.strictEqual(fs.existsSync(path.join(cfgDir, 'skills', 'antigravity-obsidian')), false);
   const globalMcp = JSON.parse(fs.readFileSync(path.join(cfgDir, 'mcp_config.json'), 'utf8'));
   assert.ok(globalMcp.mcpServers['other-mcp']);
   assert.strictEqual(globalMcp.mcpServers['antigravity-obsidian'], undefined);
 
-  // Non-force false must never revert personalityConfigured
+  // Non-force false must never revert personalityConfigured, must not rewrite identical rule,
+  // and must clean up any stray loose duplicates when plugin mode is active
+  fs.writeFileSync(path.join(cfgDir, 'rules', 'obsidian-brain.md'), '---\ntrigger: always_on\n---\nStray rule', 'utf8');
+  fs.mkdirSync(path.join(cfgDir, 'skills', 'antigravity-obsidian'), { recursive: true });
+  fs.writeFileSync(path.join(cfgDir, 'skills', 'antigravity-obsidian', 'SKILL.md'), 'stray skill', 'utf8');
   const resNoReset = skillInstaller.refreshBrainRule(fakeVault, { personalityConfigured: false });
   assert.strictEqual(resNoReset.personalityConfigured, true);
+  assert.strictEqual(resNoReset.ruleUpdated, false);
+  assert.strictEqual(fs.existsSync(path.join(cfgDir, 'rules', 'obsidian-brain.md')), false);
+  assert.strictEqual(fs.existsSync(path.join(cfgDir, 'skills', 'antigravity-obsidian')), false);
 
   // 3. SessionStart hook
   const hookOut = await runChild(path.join(pluginRes.pluginDir, 'scripts', 'session-start-hook.js'), {

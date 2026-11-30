@@ -860,7 +860,7 @@ rl.on('line', async (line) => {
         capabilities: { tools: {} },
         serverInfo: {
           name: 'antigravity-obsidian-mcp',
-          version: '1.9.1',
+          version: '1.9.2',
         },
       },
     }) + '\n');

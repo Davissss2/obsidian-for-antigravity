@@ -10,7 +10,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/Davissss2/obsidian-for-antigravity"><img src="https://img.shields.io/badge/version-1.9.1-8b5cf6.svg?style=flat-square" alt="Version 1.9.1"></a>
+  <a href="https://github.com/Davissss2/obsidian-for-antigravity"><img src="https://img.shields.io/badge/version-1.9.2-8b5cf6.svg?style=flat-square" alt="Version 1.9.2"></a>
   <a href="https://open-vsx.org"><img src="https://img.shields.io/badge/Open%20VSX-available-blue.svg?style=flat-square" alt="Open VSX"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-purple.svg?style=flat-square" alt="License"></a>
   <a href="https://github.com/Davissss2"><img src="https://img.shields.io/badge/author-Davissss2-emerald.svg?style=flat-square" alt="Author Davissss2"></a>
@@ -336,7 +336,7 @@ git clone https://github.com/Davissss2/obsidian-for-antigravity.git
 cd obsidian-for-antigravity
 node install-plugin.js
 ```
-O descarga directa sin `git`: descomprime `antigravity-obsidian-plugin-1.9.1.zip` dentro de `~/.gemini/config/plugins/`.
+O descarga directa sin `git`: descomprime `antigravity-obsidian-plugin-1.9.2.zip` dentro de `~/.gemini/config/plugins/`.
 
 Opciones CLI:
 - `node install-plugin.js --vault "/ruta/al/Obsidian Vault"` (especificar vault manual)
@@ -347,7 +347,7 @@ Opciones CLI:
 
 ### Instalacion como Extension IDE desde archivo VSIX
 ```bash
-code --install-extension obsidian-for-antigravity-1.9.1.vsix
+code --install-extension obsidian-for-antigravity-1.9.2.vsix
 ```
 Desde la paleta de comandos del IDE tambien puedes ejecutar `Obsidian: Install Native Plugin for Antigravity App (2.0) + IDE + CLI`.
 

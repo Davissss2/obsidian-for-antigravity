@@ -11,7 +11,7 @@ const { execFileSync } = require('child_process');
 
 const repoRoot = path.resolve(__dirname, '..');
 const pkg = JSON.parse(fs.readFileSync(path.join(repoRoot, 'package.json'), 'utf8'));
-const version = pkg.version || '1.9.1';
+const version = pkg.version || '1.9.2';
 
 const outZip = path.join(repoRoot, `antigravity-obsidian-plugin-${version}.zip`);
 const stageRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'obsi-pack-'));
