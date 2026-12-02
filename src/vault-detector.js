@@ -268,35 +268,25 @@ function ensureOrCreateDefaultVault(configuredPath) {
       if (!fs.existsSync(p)) fs.mkdirSync(p, { recursive: true });
     }
 
-    // Clean legacy Antigravity folder if present
-    const legacyDir = path.join(defaultVaultPath, 'Antigravity');
-    if (fs.existsSync(legacyDir)) {
-      try { fs.rmSync(legacyDir, { recursive: true, force: true }); } catch (e) {}
-    }
-
-    // Attempt to register in Obsidian's config if it exists or create it
+    // Preserve legacy Antigravity folder for safe migration by syncEngine.migrateToHermes
+    // Attempt to register in Obsidian's config only if Obsidian config already exists
     const configPath = getObsidianConfigPath();
-    const configDir = path.dirname(configPath);
-    if (!fs.existsSync(configDir)) {
-      fs.mkdirSync(configDir, { recursive: true });
-    }
-
-    let configData = { vaults: {} };
     if (fs.existsSync(configPath)) {
+      let configData = { vaults: {} };
       try {
         configData = JSON.parse(fs.readFileSync(configPath, 'utf8')) || { vaults: {} };
       } catch (e) {}
+      const vaultId = 'ag_' + Date.now().toString(36);
+      configData.vaults = configData.vaults || {};
+      configData.vaults[vaultId] = {
+        path: defaultVaultPath,
+        ts: Date.now(),
+        open: true,
+      };
+      fs.writeFileSync(configPath, JSON.stringify(configData, null, 2), 'utf8');
     }
 
     const vaultId = 'ag_' + Date.now().toString(36);
-    configData.vaults = configData.vaults || {};
-    configData.vaults[vaultId] = {
-      path: defaultVaultPath,
-      ts: Date.now(),
-      open: true,
-    };
-
-    fs.writeFileSync(configPath, JSON.stringify(configData, null, 2), 'utf8');
 
     // Also ensure bridge config file has this vaultPath
     const home = os.homedir();
@@ -338,13 +328,7 @@ function isObsidianAppInstalled() {
   const platform = process.platform;
   const home = os.homedir();
 
-  // 1. Config file exists from a real Obsidian installation
-  const configCandidates = getObsidianConfigCandidates();
-  for (const c of configCandidates) {
-    if (fs.existsSync(c)) return true;
-  }
-
-  // 2. Platform specific executable checks
+  // 1. Platform specific executable checks first (avoids false positives from config files)
   if (platform === 'win32') {
     const localAppData = process.env.LOCALAPPDATA || path.join(home, 'AppData', 'Local');
     const progFiles = process.env.ProgramFiles || 'C:\\Program Files';
@@ -366,7 +350,6 @@ function isObsidianAppInstalled() {
       return true;
     }
   } else {
-    // Linux
     const linuxPaths = [
       '/usr/bin/obsidian',
       '/usr/local/bin/obsidian',
@@ -377,6 +360,17 @@ function isObsidianAppInstalled() {
     for (const lp of linuxPaths) {
       if (fs.existsSync(lp)) return true;
     }
+  }
+
+  // 2. Fallback: obsidian.json created by a real Obsidian installation (non-synthetic vault IDs)
+  const configCandidates = getObsidianConfigCandidates();
+  for (const c of configCandidates) {
+    if (!fs.existsSync(c)) continue;
+    try {
+      const parsed = JSON.parse(fs.readFileSync(c, 'utf8'));
+      const ids = Object.keys((parsed && parsed.vaults) || {});
+      if (ids.some((id) => !id.startsWith('ag_'))) return true;
+    } catch (e) {}
   }
 
   return false;

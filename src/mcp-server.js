@@ -9,10 +9,38 @@
 const fs = require('fs');
 const path = require('path');
 const readline = require('readline');
-const { exec } = require('child_process');
+const { spawn } = require('child_process');
 const { ensureOrCreateDefaultVault } = require('./vault-detector');
 const syncEngine = require('./sync-engine');
 const toolsEngine = require('./tools-engine');
+
+function isPathInsideVault(vaultPath, targetPath) {
+  if (!vaultPath || !targetPath) return false;
+  try {
+    const resolvedVault = fs.existsSync(vaultPath) ? fs.realpathSync(vaultPath) : path.resolve(vaultPath);
+    const resolvedTarget = fs.existsSync(targetPath) ? fs.realpathSync(targetPath) : path.resolve(targetPath);
+    const prefix = resolvedVault.endsWith(path.sep) ? resolvedVault : resolvedVault + path.sep;
+    if (process.platform === 'win32') {
+      return resolvedTarget.toLowerCase() === resolvedVault.toLowerCase()
+        || resolvedTarget.toLowerCase().startsWith(prefix.toLowerCase());
+    }
+    return resolvedTarget === resolvedVault || resolvedTarget.startsWith(prefix);
+  } catch (e) {
+    return false;
+  }
+}
+
+function openObsidianUriSafely(uri) {
+  if (typeof uri !== 'string' || !/^obsidian:\/\/open\?vault=[^"'&\s]+&file=[^"'&\s]+$/i.test(uri)) {
+    throw new Error('URI de Obsidian invalida.');
+  }
+  const child = process.platform === 'win32'
+    ? spawn('rundll32.exe', ['url.dll,FileProtocolHandler', uri], { detached: true, stdio: 'ignore', shell: false })
+    : (process.platform === 'darwin'
+      ? spawn('open', [uri], { detached: true, stdio: 'ignore', shell: false })
+      : spawn('xdg-open', [uri], { detached: true, stdio: 'ignore', shell: false }));
+  child.unref();
+}
 
 function getVaultPath() {
   const customPath = process.env.OBSIDIAN_VAULT_PATH;
@@ -262,6 +290,11 @@ const TOOLS = [
 function findNoteInVault(vaultPath, noteNameOrPath) {
   let noteName = (noteNameOrPath || '').trim();
   if (!noteName) return null;
+  if (noteName.includes('\0')) return null;
+  // Reject explicit path traversal or absolute paths outside the vault
+  if (path.isAbsolute(noteName) || /(?:^|[\\/])\.\.(?:[\\/]|$)/.test(noteName)) {
+    return null;
+  }
   if (!noteName.endsWith('.md')) noteName += '.md';
 
   const candidates = [
@@ -275,7 +308,7 @@ function findNoteInVault(vaultPath, noteNameOrPath) {
   ];
 
   for (const c of candidates) {
-    if (fs.existsSync(c) && fs.statSync(c).isFile()) return c;
+    if (isPathInsideVault(vaultPath, c) && fs.existsSync(c) && fs.statSync(c).isFile()) return c;
   }
 
   const baseLower = path.basename(noteName).toLowerCase();
@@ -284,11 +317,15 @@ function findNoteInVault(vaultPath, noteNameOrPath) {
   function walk(dir) {
     if (found || !fs.existsSync(dir)) return;
     for (const f of fs.readdirSync(dir, { withFileTypes: true })) {
+      if (f.isSymbolicLink()) continue;
       if (f.isDirectory()) {
         if (!skipDirs.has(f.name)) walk(path.join(dir, f.name));
       } else if (f.name.toLowerCase() === baseLower) {
-        found = path.join(dir, f.name);
-        return;
+        const candidate = path.join(dir, f.name);
+        if (isPathInsideVault(vaultPath, candidate)) {
+          found = candidate;
+          return;
+        }
       }
     }
   }
@@ -459,44 +496,85 @@ async function executeTool(name, args = {}) {
 
       case 'obsidian_search': {
         const query = (args.query || '').toLowerCase().trim();
+        if (!query) {
+          return { content: [{ type: 'text', text: 'Consulta vacia.' }] };
+        }
         const folderMap = {
           Memoria: path.join(vaultPath, '00_Agente', 'Memorias'),
           Skills: path.join(vaultPath, '01_Skills'),
           Proyectos: path.join(vaultPath, '02_Proyectos'),
           Sesiones: path.join(vaultPath, '03_Sesiones'),
         };
-        const baseSearchDir = (args.folder && folderMap[args.folder]) ? folderMap[args.folder] : vaultPath;
         const limit = Math.min(Math.max(Number(args.limit) || 8, 1), 25);
 
-        if (!fs.existsSync(baseSearchDir)) {
-          return { content: [{ type: 'text', text: 'Sin resultados en la ubicacion especificada.' }] };
+        // Fast path: query prebuilt manifest index first for Memoria/Skills/Proyectos/Todas
+        const matches = [];
+        const seenPaths = new Set();
+        const addMatch = (title, relPath, preview) => {
+          if (matches.length >= limit || seenPaths.has(relPath)) return;
+          seenPaths.add(relPath);
+          matches.push({ title, path: relPath, preview: (preview || '').slice(0, 140) });
+        };
+
+        if (!args.folder || args.folder === 'Todas' || args.folder === 'Memoria' || args.folder === 'Skills' || args.folder === 'Proyectos') {
+          try {
+            const manifest = syncEngine.getContextManifest(vaultPath);
+            const includeMem = !args.folder || args.folder === 'Todas' || args.folder === 'Memoria';
+            const includeSki = !args.folder || args.folder === 'Todas' || args.folder === 'Skills';
+            const includePro = !args.folder || args.folder === 'Todas' || args.folder === 'Proyectos';
+            if (includeMem) {
+              for (const m of (manifest.memories || [])) {
+                const hay = `${m.title || ''} ${m.summary || ''} ${m.bodyExcerpt || ''} ${(m.tags || []).join(' ')}`.toLowerCase();
+                if (hay.includes(query)) addMatch(m.title, m.relPath, m.summary || m.bodyExcerpt);
+              }
+            }
+            if (includeSki) {
+              for (const s of (manifest.skills || [])) {
+                const hay = `${s.name || ''} ${s.description || ''}`.toLowerCase();
+                if (hay.includes(query)) addMatch(s.name, s.relPath, s.description);
+              }
+            }
+            if (includePro) {
+              for (const b of (manifest.blueprints || [])) {
+                const hay = `${b.title || ''} ${b.summary || ''} ${b.bodyExcerpt || ''}`.toLowerCase();
+                if (hay.includes(query)) addMatch(b.title, b.relPath, b.summary || b.bodyExcerpt);
+              }
+            }
+          } catch (e) {}
         }
 
-        const skipDirs = new Set(['.obsidian', '.git', '.trash', 'node_modules']);
-        const matches = [];
-        function scan(dir) {
-          if (matches.length >= limit) return;
-          for (const item of fs.readdirSync(dir, { withFileTypes: true })) {
-            if (matches.length >= limit) return;
-            const fullPath = path.join(dir, item.name);
-            if (item.isDirectory()) {
-              if (!skipDirs.has(item.name)) scan(fullPath);
-            } else if (item.isFile() && item.name.endsWith('.md')) {
-              try {
-                const content = fs.readFileSync(fullPath, 'utf8');
-                if (item.name.toLowerCase().includes(query) || content.toLowerCase().includes(query)) {
+        // Fallback scan for Sessions or remaining slots (e.g. unindexed notes)
+        if (matches.length < limit) {
+          const baseSearchDir = (args.folder && folderMap[args.folder]) ? folderMap[args.folder] : vaultPath;
+          if (fs.existsSync(baseSearchDir)) {
+            const skipDirs = new Set(['.obsidian', '.git', '.trash', 'node_modules']);
+            function scan(dir) {
+              if (matches.length >= limit) return;
+              for (const item of fs.readdirSync(dir, { withFileTypes: true })) {
+                if (matches.length >= limit) return;
+                if (item.isSymbolicLink()) continue;
+                const fullPath = path.join(dir, item.name);
+                if (item.isDirectory()) {
+                  if (!skipDirs.has(item.name)) scan(fullPath);
+                } else if (item.isFile() && item.name.endsWith('.md')) {
                   const relPath = path.relative(vaultPath, fullPath).replace(/\\/g, '/');
-                  matches.push({
-                    title: item.name.replace(/\.md$/, ''),
-                    path: relPath,
-                    preview: content.replace(/^---[\s\S]*?---\r?\n?/, '').slice(0, 140).replace(/\s+/g, ' ').trim(),
-                  });
+                  if (seenPaths.has(relPath)) continue;
+                  try {
+                    const content = fs.readFileSync(fullPath, 'utf8');
+                    if (item.name.toLowerCase().includes(query) || content.toLowerCase().includes(query)) {
+                      addMatch(
+                        item.name.replace(/\.md$/, ''),
+                        relPath,
+                        content.replace(/^---[\s\S]*?---\r?\n?/, '').slice(0, 140).replace(/\s+/g, ' ').trim()
+                      );
+                    }
+                  } catch (e) {}
                 }
-              } catch (e) {}
+              }
             }
+            scan(baseSearchDir);
           }
         }
-        scan(baseSearchDir);
 
         return {
           content: [{
@@ -670,24 +748,31 @@ async function executeTool(name, args = {}) {
         let target = '';
 
         if (isGlobal) {
-          const userFile = path.join(vaultPath, '00_Agente', 'USER.md');
-          if (fs.existsSync(userFile)) {
-            let uContent = fs.readFileSync(userFile, 'utf8');
-            if (uContent.includes('## 4. Aprendizajes y Preferencias Dinámicas Acumuladas')) {
-              uContent = uContent.replace('## 4. Aprendizajes y Preferencias Dinámicas Acumuladas', `## 4. Aprendizajes y Preferencias Dinámicas Acumuladas\n${entry}`);
-            } else {
-              uContent += `\n## 4. Aprendizajes y Preferencias Dinámicas Acumuladas\n${entry}\n`;
-            }
-            fs.writeFileSync(userFile, uContent, 'utf8');
+          // Enforce Hermes bounded quota (1500 chars) on USER.md via updateBoundedMemory
+          const upd = syncEngine.updateBoundedMemory(vaultPath, 'USER.md', 'append', `\`[${now}]\` ${habit}`);
+          if (upd.isError) {
+            return {
+              isError: true,
+              content: [{
+                type: 'text',
+                text: `${upd.error}\nCurrent: ${upd.current_chars || 0}/${upd.limit}\n${upd.instruction || ''}`,
+              }],
+            };
           }
           target = '00_Agente/USER.md';
         } else {
-          const projDir = path.join(vaultPath, '02_Proyectos', syncEngine.sanitizeFilename ? syncEngine.sanitizeFilename(project) : project);
+          const safeProject = syncEngine.sanitizeFilename
+            ? syncEngine.sanitizeFilename(project)
+            : project.replace(/[<>:"/\\|?*\x00-\x1F]/g, '-').trim();
+          const projDir = path.join(vaultPath, '02_Proyectos', safeProject);
           const archFile = path.join(projDir, 'ARCHITECTURE.md');
-          const flatFile = path.join(vaultPath, '02_Proyectos', `${project}.md`);
+          const flatFile = path.join(vaultPath, '02_Proyectos', `${safeProject}.md`);
           const projFile = fs.existsSync(archFile) ? archFile : (fs.existsSync(flatFile) ? flatFile : archFile);
+          if (!isPathInsideVault(vaultPath, projFile)) {
+            return { isError: true, content: [{ type: 'text', text: 'Nombre de proyecto invalido fuera del vault.' }] };
+          }
           if (!fs.existsSync(path.dirname(projFile))) fs.mkdirSync(path.dirname(projFile), { recursive: true });
-          let pContent = fs.existsSync(projFile) ? fs.readFileSync(projFile, 'utf8') : `# Arquitectura — ${project}\n\n## Reglas y Condiciones Obligatorias del Proyecto\n`;
+          let pContent = fs.existsSync(projFile) ? fs.readFileSync(projFile, 'utf8') : `# Arquitectura — ${safeProject}\n\n## Reglas y Condiciones Obligatorias del Proyecto\n`;
           const h = '## Reglas y Condiciones Obligatorias del Proyecto';
           if (pContent.includes(h)) {
             pContent = pContent.replace(h, `${h}\n${entry}`);
@@ -696,7 +781,7 @@ async function executeTool(name, args = {}) {
           }
           fs.writeFileSync(projFile, pContent, 'utf8');
           try {
-            syncEngine.syncProjectRulesToWorkspace(vaultPath, ws, project);
+            syncEngine.syncProjectRulesToWorkspace(vaultPath, ws, safeProject);
           } catch (e) {}
           target = path.relative(vaultPath, projFile).replace(/\\/g, '/');
         }
@@ -713,13 +798,7 @@ async function executeTool(name, args = {}) {
         const encodedFile = encodeURIComponent(note);
         const uri = `obsidian://open?vault=${encodedVault}&file=${encodedFile}`;
 
-        if (process.platform === 'win32') {
-          exec(`start "" "${uri}"`);
-        } else if (process.platform === 'darwin') {
-          exec(`open "${uri}"`);
-        } else {
-          exec(`xdg-open "${uri}"`);
-        }
+        openObsidianUriSafely(uri);
         return {
           content: [{ type: 'text', text: `Nota abierta en Obsidian: ${uri}` }],
         };
@@ -832,71 +911,93 @@ async function executeTool(name, args = {}) {
   }
 }
 
-// Stdio JSON-RPC Loop
-const rl = readline.createInterface({
-  input: process.stdin,
-  output: process.stdout,
-  terminal: false,
-});
+function startStdioServer() {
+  const rl = readline.createInterface({
+    input: process.stdin,
+    output: process.stdout,
+    terminal: false,
+  });
 
-rl.on('line', async (line) => {
-  if (!line || !line.trim()) return;
+  rl.on('line', async (line) => {
+    if (!line || !line.trim()) return;
 
-  let request;
-  try {
-    request = JSON.parse(line.trim());
-  } catch (err) {
-    return;
-  }
+    let request;
+    try {
+      request = JSON.parse(line.trim());
+    } catch (err) {
+      return;
+    }
 
-  const { id, method, params } = request;
+    const { id, method, params } = request;
 
-  if (method === 'initialize') {
-    process.stdout.write(JSON.stringify({
-      jsonrpc: '2.0',
-      id,
-      result: {
-        protocolVersion: '2024-11-05',
-        capabilities: { tools: {} },
-        serverInfo: {
-          name: 'antigravity-obsidian-mcp',
-          version: '1.9.2',
+    if (method === 'initialize') {
+      process.stdout.write(JSON.stringify({
+        jsonrpc: '2.0',
+        id,
+        result: {
+          protocolVersion: '2024-11-05',
+          capabilities: { tools: {} },
+          serverInfo: {
+            name: 'antigravity-obsidian-mcp',
+            version: '1.9.3',
+          },
         },
-      },
-    }) + '\n');
-    return;
-  }
+      }) + '\n');
+      return;
+    }
 
-  if (method === 'notifications/initialized') return;
+    if (method === 'notifications/initialized') return;
 
-  if (method === 'tools/list') {
-    process.stdout.write(JSON.stringify({
-      jsonrpc: '2.0',
-      id,
-      result: { tools: TOOLS },
-    }) + '\n');
-    return;
-  }
+    if (method === 'ping') {
+      process.stdout.write(JSON.stringify({
+        jsonrpc: '2.0',
+        id,
+        result: {},
+      }) + '\n');
+      return;
+    }
 
-  if (method === 'tools/call') {
-    const { name, arguments: toolArgs } = params || {};
-    const result = await executeTool(name, toolArgs || {});
-    process.stdout.write(JSON.stringify({
-      jsonrpc: '2.0',
-      id,
-      result,
-    }) + '\n');
-    return;
-  }
+    if (method === 'tools/list') {
+      process.stdout.write(JSON.stringify({
+        jsonrpc: '2.0',
+        id,
+        result: { tools: TOOLS },
+      }) + '\n');
+      return;
+    }
 
-  if (id !== undefined) {
-    process.stdout.write(JSON.stringify({
-      jsonrpc: '2.0',
-      id,
-      error: {
-        code: -32601,
-        message: `Metodo no soportado: ${method}`,
-      },
-    }) + '\n');
-  }
-});
+    if (method === 'tools/call') {
+      const { name, arguments: toolArgs } = params || {};
+      const result = await executeTool(name, toolArgs || {});
+      process.stdout.write(JSON.stringify({
+        jsonrpc: '2.0',
+        id,
+        result,
+      }) + '\n');
+      return;
+    }
+
+    if (id !== undefined) {
+      process.stdout.write(JSON.stringify({
+        jsonrpc: '2.0',
+        id,
+        error: {
+          code: -32601,
+          message: `Metodo no soportado: ${method}`,
+        },
+      }) + '\n');
+    }
+  });
+}
+
+if (require.main === module) {
+  startStdioServer();
+}
+
+module.exports = {
+  TOOLS,
+  executeTool,
+  findNoteInVault,
+  isPathInsideVault,
+  startStdioServer,
+};

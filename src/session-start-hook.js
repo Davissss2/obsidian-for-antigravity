@@ -92,13 +92,28 @@ async function main() {
       return;
     }
 
-    const syncEngine = require('./sync-engine');
-    if (typeof syncEngine.getProjectContextSnapshot !== 'function') {
+    // Load ultra-lightweight snapshot helper (<5KB) instead of 200KB sync-engine monolith
+    let snapshotFn = null;
+    try {
+      const fastCtx = require('./project-context-fast');
+      if (typeof fastCtx.getProjectContextSnapshotFast === 'function') {
+        snapshotFn = fastCtx.getProjectContextSnapshotFast;
+      }
+    } catch (e) {}
+
+    if (!snapshotFn) {
+      const syncEngine = require('./sync-engine');
+      if (typeof syncEngine.getProjectContextSnapshot === 'function') {
+        snapshotFn = syncEngine.getProjectContextSnapshot;
+      }
+    }
+
+    if (!snapshotFn) {
       emit({});
       return;
     }
 
-    const snapshot = syncEngine.getProjectContextSnapshot(vaultPath, {
+    const snapshot = snapshotFn(vaultPath, {
       workspacePath,
       maxChars: 680,
     });

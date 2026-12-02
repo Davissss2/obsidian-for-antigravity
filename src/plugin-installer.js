@@ -13,7 +13,7 @@ const skillInstaller = require('./skill-installer');
  */
 
 const PLUGIN_ID = 'antigravity-obsidian';
-const PLUGIN_VERSION = '1.9.2';
+const PLUGIN_VERSION = '1.9.3';
 
 function getPluginDir() {
   return path.join(os.homedir(), '.gemini', 'config', 'plugins', PLUGIN_ID);
@@ -121,6 +121,7 @@ function installAntigravityPlugin(targetVaultPath = null, options = {}) {
     ['obsidian-runner.js', 'obsidian.js'],
     ['mcp-server.js', 'mcp-server.js'],
     ['session-start-hook.js', 'session-start-hook.js'],
+    ['project-context-fast.js', 'project-context-fast.js'],
     ['sync-engine.js', 'sync-engine.js'],
     ['skill-installer.js', 'skill-installer.js'],
     ['vault-detector.js', 'vault-detector.js'],

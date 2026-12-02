@@ -498,15 +498,17 @@
 
     document.querySelectorAll('[data-i18n]').forEach(el => {
       const key = el.getAttribute('data-i18n');
-      if (dict[key]) {
-        el.textContent = dict[key];
+      const val = dict[key] || I18N.en[key];
+      if (val) {
+        el.textContent = val;
       }
     });
 
     document.querySelectorAll('[data-i18n-ph]').forEach(el => {
       const key = el.getAttribute('data-i18n-ph');
-      if (dict[key]) {
-        el.setAttribute('placeholder', dict[key]);
+      const val = dict[key] || I18N.en[key];
+      if (val) {
+        el.setAttribute('placeholder', val);
       }
     });
 
@@ -526,7 +528,14 @@
     tabPanes.forEach(pane => pane.classList.toggle('active', pane.id === `pane-${targetTab}`));
     statBoxes.forEach(sb => sb.classList.toggle('active', sb.getAttribute('data-tab') === targetTab));
     if (targetTab === 'grafo') {
+      if (!graphDataLoaded) {
+        vscode.postMessage({ type: 'requestGraphData' });
+      }
       setTimeout(() => initOrResizeGraph(), 60);
+    } else if (graphAnimationId) {
+      cancelAnimationFrame(graphAnimationId);
+      graphAnimationId = null;
+      isGraphSimulating = false;
     }
   }
 
@@ -895,13 +904,21 @@
         showToast(msg.text);
         break;
       }
+      case 'graphData': {
+        graphData = msg.data || { nodes: [], links: [] };
+        graphDataLoaded = true;
+        graphNodes = [];
+        initOrResizeGraph();
+        break;
+      }
     }
   });
 
   // -------------------------------------------------------------
-  // Force-Directed Graph View (Smooth Physics, Bounded Viewport & Pointer Capture)
+  // Force-Directed Graph View (Lazy Data, Spatial Grid & Pointer Capture)
   // -------------------------------------------------------------
   let graphData = window.INITIAL_GRAPH_DATA || { nodes: [], links: [] };
+  let graphDataLoaded = !!(window.INITIAL_GRAPH_DATA && Array.isArray(window.INITIAL_GRAPH_DATA.nodes));
   let graphCanvas = null;
   let graphCtx = null;
   let graphAnimationId = null;
@@ -1049,22 +1066,74 @@
     isGraphSimulating = true;
 
     function step() {
-      // Repulsion between nodes
+      const pane = document.getElementById('pane-grafo');
+      if (pane && !pane.classList.contains('active')) {
+        isGraphSimulating = false;
+        graphAnimationId = null;
+        return;
+      }
+
+      // Repulsion between nodes (spatial hash grid for large vaults to avoid O(N^2) stalls)
       const repulsion = 520;
-      for (let i = 0; i < graphNodes.length; i++) {
-        const na = graphNodes[i];
-        for (let j = i + 1; j < graphNodes.length; j++) {
-          const nb = graphNodes[j];
-          const dx = nb.x - na.x;
-          const dy = nb.y - na.y;
-          const distSq = dx * dx + dy * dy + 16;
-          const dist = Math.sqrt(distSq);
-          if (dist < 260) {
-            const f = (repulsion / distSq) * simAlpha;
-            const fx = (dx / dist) * f;
-            const fy = (dy / dist) * f;
-            if (na !== dragNode) { na.vx -= fx; na.vy -= fy; }
-            if (nb !== dragNode) { nb.vx += fx; nb.vy += fy; }
+      const cutoff = 260;
+      const cutoffSq = cutoff * cutoff;
+      if (graphNodes.length > 60) {
+        const cellSize = cutoff;
+        const grid = new Map();
+        for (let i = 0; i < graphNodes.length; i++) {
+          const n = graphNodes[i];
+          const cx = Math.floor(n.x / cellSize);
+          const cy = Math.floor(n.y / cellSize);
+          const key = `${cx},${cy}`;
+          let bucket = grid.get(key);
+          if (!bucket) {
+            bucket = [];
+            grid.set(key, bucket);
+          }
+          bucket.push(i);
+        }
+        for (let i = 0; i < graphNodes.length; i++) {
+          const na = graphNodes[i];
+          const cx = Math.floor(na.x / cellSize);
+          const cy = Math.floor(na.y / cellSize);
+          for (let ox = -1; ox <= 1; ox++) {
+            for (let oy = -1; oy <= 1; oy++) {
+              const bucket = grid.get(`${cx + ox},${cy + oy}`);
+              if (!bucket) continue;
+              for (const j of bucket) {
+                if (j <= i) continue;
+                const nb = graphNodes[j];
+                const dx = nb.x - na.x;
+                const dy = nb.y - na.y;
+                const distSq = dx * dx + dy * dy + 16;
+                if (distSq < cutoffSq) {
+                  const dist = Math.sqrt(distSq);
+                  const f = (repulsion / distSq) * simAlpha;
+                  const fx = (dx / dist) * f;
+                  const fy = (dy / dist) * f;
+                  if (na !== dragNode) { na.vx -= fx; na.vy -= fy; }
+                  if (nb !== dragNode) { nb.vx += fx; nb.vy += fy; }
+                }
+              }
+            }
+          }
+        }
+      } else {
+        for (let i = 0; i < graphNodes.length; i++) {
+          const na = graphNodes[i];
+          for (let j = i + 1; j < graphNodes.length; j++) {
+            const nb = graphNodes[j];
+            const dx = nb.x - na.x;
+            const dy = nb.y - na.y;
+            const distSq = dx * dx + dy * dy + 16;
+            if (distSq < cutoffSq) {
+              const dist = Math.sqrt(distSq);
+              const f = (repulsion / distSq) * simAlpha;
+              const fx = (dx / dist) * f;
+              const fy = (dy / dist) * f;
+              if (na !== dragNode) { na.vx -= fx; na.vy -= fy; }
+              if (nb !== dragNode) { nb.vx += fx; nb.vy += fy; }
+            }
           }
         }
       }
@@ -1119,14 +1188,16 @@
     graphCtx.save();
     graphCtx.clearRect(0, 0, width, height);
 
-    // Subtle background grid dots
-    graphCtx.fillStyle = 'rgba(255, 255, 255, 0.035)';
+    // Subtle background grid dots (skip when zoomed out too far to keep draw cheap)
     const gridSize = 24 * graphTransform.k;
-    const ox = ((graphTransform.x % gridSize) + gridSize) % gridSize;
-    const oy = ((graphTransform.y % gridSize) + gridSize) % gridSize;
-    for (let x = ox; x < width; x += gridSize) {
-      for (let y = oy; y < height; y += gridSize) {
-        graphCtx.fillRect(x, y, 1.5, 1.5);
+    if (gridSize >= 8) {
+      graphCtx.fillStyle = 'rgba(255, 255, 255, 0.035)';
+      const ox = ((graphTransform.x % gridSize) + gridSize) % gridSize;
+      const oy = ((graphTransform.y % gridSize) + gridSize) % gridSize;
+      for (let x = ox; x < width; x += gridSize) {
+        for (let y = oy; y < height; y += gridSize) {
+          graphCtx.fillRect(x, y, 1.5, 1.5);
+        }
       }
     }
 
@@ -1284,7 +1355,25 @@
         tooltip.style.top = Math.max(8, my - 25) + 'px';
         const connCount = graphLinks.filter(l => l.source === hovered || l.target === hovered).length;
         const catColor = GROUP_COLORS[hovered.group] || '#a855f7';
-        tooltip.innerHTML = '<strong>' + hovered.label + '</strong><br><span style="color:' + catColor + ';font-weight:600;">' + hovered.group.toUpperCase() + '</span> · ' + connCount + ' enlaces<br><span style="font-size:9.5px;color:#94a3b8;">Clic para abrir nota</span>';
+        tooltip.textContent = '';
+        const strong = document.createElement('strong');
+        strong.textContent = hovered.label;
+        const groupSpan = document.createElement('span');
+        groupSpan.style.color = catColor;
+        groupSpan.style.fontWeight = '600';
+        groupSpan.textContent = (hovered.group || 'default').toUpperCase();
+        const hintSpan = document.createElement('span');
+        hintSpan.style.fontSize = '9.5px';
+        hintSpan.style.color = '#94a3b8';
+        hintSpan.textContent = 'Clic para abrir nota';
+        tooltip.append(
+          strong,
+          document.createElement('br'),
+          groupSpan,
+          document.createTextNode(` · ${connCount} enlaces`),
+          document.createElement('br'),
+          hintSpan
+        );
       } else if (tooltip) {
         tooltip.style.display = 'none';
       }

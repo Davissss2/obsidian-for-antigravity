@@ -11,7 +11,7 @@ const { execFileSync } = require('child_process');
 
 const repoRoot = path.resolve(__dirname, '..');
 const pkg = JSON.parse(fs.readFileSync(path.join(repoRoot, 'package.json'), 'utf8'));
-const version = pkg.version || '1.9.2';
+const version = pkg.version || '1.9.3';
 
 const outZip = path.join(repoRoot, `antigravity-obsidian-plugin-${version}.zip`);
 const stageRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'obsi-pack-'));
@@ -28,6 +28,7 @@ const filesToCopy = [
   ['obsidian-runner.js', 'obsidian.js'],
   ['mcp-server.js', 'mcp-server.js'],
   ['session-start-hook.js', 'session-start-hook.js'],
+  ['project-context-fast.js', 'project-context-fast.js'],
   ['sync-engine.js', 'sync-engine.js'],
   ['skill-installer.js', 'skill-installer.js'],
   ['vault-detector.js', 'vault-detector.js'],

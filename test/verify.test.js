@@ -36,6 +36,7 @@ process.env.OBSIDIAN_VAULT_PATH = fakeVault;
 const syncEngine = require(path.join(repoRoot, 'src', 'sync-engine.js'));
 const skillInstaller = require(path.join(repoRoot, 'src', 'skill-installer.js'));
 const pluginInstaller = require(path.join(repoRoot, 'src', 'plugin-installer.js'));
+const toolsEngine = require(path.join(repoRoot, 'src', 'tools-engine.js'));
 
 function runChild(scriptPath, stdinObj, cwd) {
   return new Promise((resolve, reject) => {
@@ -111,11 +112,40 @@ async function main() {
   assert.ok(projects.some((p) => p.name === 'my-cool-app' && p.relPath.startsWith('02_Proyectos/')));
 
   const encrypted = syncEngine.exportVaultEncrypted(fakeVault, 'testpass123');
+  const encMeta = JSON.parse(encrypted);
+  assert.strictEqual(encMeta.version, '2.1');
+  assert.strictEqual(encMeta.encoding, 'gzip+base64');
   const restoreDir = path.join(tmpRoot, 'vault-restored');
   fs.mkdirSync(restoreDir, { recursive: true });
   const restored = syncEngine.importVaultEncrypted(restoreDir, 'testpass123', encrypted);
   assert.ok(restored.restoredFiles >= 4);
   assert.ok(fs.existsSync(path.join(restoreDir, '00_Agente', 'Memorias', 'SQLite WAL Concurrency Fix.md')));
+
+  // 1b. BM25 real term frequency + project skill wikilink check
+  syncEngine.syncSkillsToVault(fakeVault, fakeWs);
+  const skillsIdx = fs.readFileSync(path.join(fakeVault, '01_Skills', '00 Indice de Skills.md'), 'utf8');
+  assert.ok(skillsIdx.includes('[[deploy-cool]]'), 'project skill index must link without broken [Proyecto] prefix');
+  assert.ok(!skillsIdx.includes('[[[Proyecto]'), 'project skill index must not contain broken prefixed link');
+
+  const bm25Res = syncEngine.computeFullBM25([
+    { title: 'Note A', bodyExcerpt: 'postgres tuning' },
+    { title: 'Note B', bodyExcerpt: 'postgres postgres postgres postgres tuning' },
+  ], syncEngine.tokenize('postgres'));
+  assert.ok(bm25Res[1].score > bm25Res[0].score, 'BM25 must weight higher term frequency strictly above single mention');
+
+  // 1c. Tools engine security: reject non-GitHub / shell-injection URLs + clean uninstall index update
+  let rejectedUrl = false;
+  try {
+    await toolsEngine.installFromGithub('https://github.com/a/b"; echo pwned', {}, fakeVault);
+  } catch (e) {
+    rejectedUrl = true;
+  }
+  assert.strictEqual(rejectedUrl, true, 'installFromGithub must reject shell-injection URLs');
+
+  toolsEngine.createTool({ name: 'demo-cli', description: 'Demo CLI tool', command: 'node --version' }, fakeVault);
+  assert.ok(fs.readFileSync(path.join(fakeVault, '04_Herramientas', '00 Indice de Herramientas.md'), 'utf8').includes('demo-cli'));
+  toolsEngine.uninstallTool('demo-cli', fakeVault);
+  assert.ok(!fs.readFileSync(path.join(fakeVault, '04_Herramientas', '00 Indice de Herramientas.md'), 'utf8').includes('demo-cli'), 'uninstallTool must remove tool from vault index');
 
   // 2. Native plugin + compact rule + deduplication + onboarding guard
   const cfgDir = path.join(fakeHome, '.gemini', 'config');
@@ -139,6 +169,21 @@ async function main() {
   const pluginRes = pluginInstaller.installAntigravityPlugin(fakeVault);
   assert.strictEqual(pluginRes.status, 'ok');
   assert.deepStrictEqual(pluginRes.surfaces.sort(), ['app', 'cli', 'ide']);
+
+  // Verify all 16 canonical MCP tool schemas are installed (not just 7)
+  const ideSchemasDir = path.join(fakeHome, '.gemini', 'antigravity-ide', 'mcp', 'antigravity-obsidian');
+  const installedSchemas = fs.readdirSync(ideSchemasDir).filter((f) => f.endsWith('.json'));
+  assert.strictEqual(installedSchemas.length, 16, `expected 16 MCP schemas, got ${installedSchemas.length}`);
+
+  // Verify standalone ZIP bundle installer layout (install-plugin.js beside scripts/ without src/)
+  const fakeBundleDir = path.join(tmpRoot, 'zip-bundle');
+  fs.mkdirSync(path.join(fakeBundleDir, 'scripts'), { recursive: true });
+  fs.copyFileSync(path.join(repoRoot, 'install-plugin.js'), path.join(fakeBundleDir, 'install-plugin.js'));
+  for (const f of ['plugin-installer.js', 'skill-installer.js', 'vault-detector.js', 'sync-engine.js', 'mcp-server.js', 'tools-engine.js', 'project-context-fast.js', 'session-start-hook.js']) {
+    fs.copyFileSync(path.join(repoRoot, 'src', f), path.join(fakeBundleDir, 'scripts', f));
+  }
+  const bundleStatus = await runChild(path.join(fakeBundleDir, 'install-plugin.js'), '', fakeBundleDir);
+  assert.strictEqual(bundleStatus.code, 0, `standalone bundle install-plugin.js failed: ${bundleStatus.err}`);
 
   const ruleText = fs.readFileSync(path.join(pluginRes.pluginDir, 'rules', 'AGENTS.md'), 'utf8');
   assert.ok(Buffer.byteLength(ruleText, 'utf8') < 3000, 'always-on rule must stay <3KB');
@@ -193,7 +238,7 @@ async function main() {
         if (!line.trim()) continue;
         const msg = JSON.parse(line);
         if (msg.id) resMap[msg.id] = msg;
-        if (Object.keys(resMap).length >= 7) {
+        if (Object.keys(resMap).length >= 10) {
           child.kill();
           resolve(resMap);
         }
@@ -208,6 +253,9 @@ async function main() {
       { jsonrpc: '2.0', id: 5, method: 'tools/call', params: { name: 'obsidian_search', arguments: { query: 'secret-token', folder: 'Todas' } } },
       { jsonrpc: '2.0', id: 6, method: 'tools/call', params: { name: 'obsidian_read_note', arguments: { noteNameOrPath: 'SQLite WAL Concurrency Fix', maxChars: 220 } } },
       { jsonrpc: '2.0', id: 7, method: 'tools/call', params: { name: 'obsidian_list_antipatterns', arguments: { workspacePath: fakeWs } } },
+      { jsonrpc: '2.0', id: 8, method: 'tools/call', params: { name: 'obsidian_read_note', arguments: { noteNameOrPath: '../my-cool-app/package.json' } } },
+      { jsonrpc: '2.0', id: 9, method: 'ping', params: {} },
+      { jsonrpc: '2.0', id: 10, method: 'tools/call', params: { name: 'obsidian_learn', arguments: { habit: 'x'.repeat(2000) } } },
     ];
     for (const r of reqs) child.stdin.write(JSON.stringify(r) + '\n');
     setTimeout(() => { child.kill(); reject(new Error('MCP timeout')); }, 6000);
@@ -221,6 +269,9 @@ async function main() {
   assert.ok(mcpResponses[5].result.content[0].text.includes('Sin notas'));
   assert.ok(mcpResponses[6].result.content[0].text.includes('[Truncado'));
   assert.ok(mcpResponses[7].result.content[0].text.includes('Nunca usar fs sync'));
+  assert.strictEqual(mcpResponses[8].result.isError, true, 'obsidian_read_note must block path traversal outside vault');
+  assert.deepStrictEqual(mcpResponses[9].result, {}, 'MCP ping must return empty object');
+  assert.strictEqual(mcpResponses[10].result.isError, true, 'obsidian_learn must enforce Hermes USER.md 1500-char quota');
 
   console.log(JSON.stringify({
     status: 'PASS',

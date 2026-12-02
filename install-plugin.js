@@ -9,8 +9,11 @@
  *   node install-plugin.js --uninstall        # Remove native plugin cleanly
  */
 
+const fs = require('fs');
 const path = require('path');
-const pluginInstaller = require('./src/plugin-installer');
+const pluginInstaller = fs.existsSync(path.join(__dirname, 'src', 'plugin-installer.js'))
+  ? require('./src/plugin-installer')
+  : require('./scripts/plugin-installer');
 
 const args = process.argv.slice(2);
 

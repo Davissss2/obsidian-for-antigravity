@@ -5,6 +5,22 @@ All notable changes to the **Obsidian for Antigravity** extension will be docume
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.9.3] - 2026-12-02
+
+### Security
+- **Eliminated Command Injection Surfaces (`execFile` / `spawn` with `shell: false`)**: Replaced shell-interpolated `exec`/`execSync` calls in `src/tools-engine.js`, `src/sync-engine.js` (`gitCommitVault`), `src/mcp-server.js`, `src/obsidian-runner.js`, and `extension.js` (`fallbackOpenUri`); added strict HTTPS GitHub URL validation and `--ignore-scripts` on `npm install`.
+- **Blocked Path Traversal in MCP & Webview**: Added canonical `isPathInsideVault()` validation in `src/mcp-server.js` (`findNoteInVault`, `obsidian_learn`) and `extension.js` (`openNote`).
+- **Webview CSP & XSS Hardening**: Added strict nonce-based `Content-Security-Policy`, `escapeHtml()`, and `safeJsonForScript()` in `extension.js`, and replaced `tooltip.innerHTML` with safe DOM nodes in `media/main.js`.
+
+### Performance
+- **4x Faster `SessionStart` Hook**: Added ultra-lightweight `src/project-context-fast.js` (~5 KB) so `src/session-start-hook.js` no longer loads the 200 KB `sync-engine.js` monolith on every new chat.
+- **Zero Sync Write Storms & Lazy Graph Loading**: Added `writeFileIfChanged()` in `src/sync-engine.js`, deferred startup sync with `setImmediate`, lazy-loaded graph data on tab switch (`requestGraphData`), paused `requestAnimationFrame` when hidden, and added spatial-grid repulsion for >60 nodes in `media/main.js`.
+- **Fixed BM25 Term Frequency & Manifest-Backed Search**: Fixed `computeFullBM25()` so TF reflects true frequencies (not deduplicated binary presence), wired `obsidian_search` to query `context-manifest.json` first, and upgraded encrypted backups to v2.1 (`scrypt` + `gzip` + `base64`, backwards-compatible with v2.0 hex).
+
+### Fixed
+- **Standalone ZIP Installer & All 16 MCP Schemas**: Fixed `install-plugin.js` resolution inside the standalone ZIP bundle (`./scripts/plugin-installer`), unified all 16 MCP tool schemas from `src/mcp-server.js`, and added MCP `ping` support.
+- **Core Reliability Fixes**: Unified duplicate `openNote` handler, fixed `uninstallTool` vault index update order, fixed broken `[Proyecto]` skill wikilinks, fixed `vault` closure staleness + `autoSync` enforcement + timer disposal in `extension.js`, fixed `isObsidianAppInstalled()` false positive, preserved `Antigravity/` before migration, enforced Hermes 1500-char quota in `obsidian_learn`, fixed `showSoul` paths/tab, removed hardcoded personal defaults, and activated `.github/workflows/ci.yml` (Linux + Windows).
+
 ## [1.9.2] - 2026-11-30
 
 ### Fixed

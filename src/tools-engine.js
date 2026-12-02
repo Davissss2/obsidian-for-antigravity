@@ -1,7 +1,36 @@
 const fs = require('fs');
 const path = require('path');
 const os = require('os');
-const { exec, execSync } = require('child_process');
+const { execFile } = require('child_process');
+const { promisify } = require('util');
+
+const execFileAsync = promisify(execFile);
+
+const SAFE_GITHUB_URL_RE = /^https:\/\/github\.com\/[a-zA-Z0-9_.-]+\/[a-zA-Z0-9_.-]+(?:\.git)?$/;
+
+function splitCommandArgs(cmdStr) {
+  const parts = [];
+  let current = '';
+  let quote = null;
+  for (let i = 0; i < cmdStr.length; i++) {
+    const ch = cmdStr[i];
+    if (quote) {
+      if (ch === quote) quote = null;
+      else current += ch;
+    } else if (ch === '"' || ch === "'") {
+      quote = ch;
+    } else if (/\s/.test(ch)) {
+      if (current) {
+        parts.push(current);
+        current = '';
+      }
+    } else {
+      current += ch;
+    }
+  }
+  if (current) parts.push(current);
+  return parts;
+}
 
 /**
  * Tools Engine for Obsidian for Antigravity
@@ -111,28 +140,37 @@ async function installFromGithub(repoUrl, options = {}, vaultPath = null) {
   if (/^[a-zA-Z0-9_.-]+\/[a-zA-Z0-9_.-]+$/.test(cleanUrl)) {
     cleanUrl = `https://github.com/${cleanUrl}.git`;
   }
-  if (!cleanUrl.endsWith('.git') && cleanUrl.startsWith('https://github.com')) {
+  if (!cleanUrl.endsWith('.git') && cleanUrl.startsWith('https://github.com/')) {
     cleanUrl = cleanUrl + '.git';
+  }
+  if (!SAFE_GITHUB_URL_RE.test(cleanUrl)) {
+    throw new Error(`URL de GitHub invalida o no permitida: ${cleanUrl}. Solo se aceptan repositorios HTTPS de github.com.`);
   }
 
   // Derive tool name
   const repoNameMatch = cleanUrl.match(/\/([^/]+?)(?:\.git)?$/);
   let toolName = (options.name || (repoNameMatch ? repoNameMatch[1] : 'custom-tool')).toLowerCase().replace(/[^a-z0-9_-]/g, '-');
+  if (!toolName || toolName === '.' || toolName === '..') {
+    throw new Error('Nombre de herramienta invalido.');
+  }
 
   const toolsBaseDir = getGlobalToolsDir();
-  const targetDir = path.join(toolsBaseDir, toolName);
+  const targetDir = path.resolve(toolsBaseDir, toolName);
+  if (!targetDir.startsWith(path.resolve(toolsBaseDir) + path.sep)) {
+    throw new Error('Ruta de destino fuera del directorio de herramientas.');
+  }
 
-  // If already exists, pull
+  // If already exists, pull (async, no shell)
   if (fs.existsSync(targetDir)) {
     try {
-      execSync('git pull', { cwd: targetDir, timeout: 20000, stdio: 'ignore' });
+      await execFileAsync('git', ['pull', '--ff-only'], { cwd: targetDir, timeout: 20000, shell: false });
     } catch (e) {}
   } else {
-    // Clone repo
+    // Clone repo (async, no shell, -- separates options from URL)
     try {
-      execSync(`git clone --depth 1 "${cleanUrl}" "${targetDir}"`, {
+      await execFileAsync('git', ['clone', '--depth', '1', '--', cleanUrl, targetDir], {
         timeout: 60000,
-        stdio: 'ignore'
+        shell: false
       });
     } catch (cloneErr) {
       throw new Error(`Error clonando repositorio (${cleanUrl}): ${cloneErr.message || cloneErr}`);
@@ -180,14 +218,16 @@ async function installFromGithub(repoUrl, options = {}, vaultPath = null) {
       if (pkg.description) description = pkg.description;
     } catch (e) {}
 
-    // Run npm install if node_modules is missing
+    // Run npm install asynchronously with --ignore-scripts to prevent arbitrary postinstall RCE
     const nodeModulesDir = path.join(targetDir, 'node_modules');
     if (!fs.existsSync(nodeModulesDir)) {
       try {
-        execSync('npm install --omit=dev --no-audit --no-fund', {
+        const npmArgs = ['install', '--omit=dev', '--no-audit', '--no-fund'];
+        if (!options.allowScripts) npmArgs.push('--ignore-scripts');
+        await execFileAsync(process.platform === 'win32' ? 'npm.cmd' : 'npm', npmArgs, {
           cwd: targetDir,
           timeout: 90000,
-          stdio: 'ignore'
+          shell: process.platform === 'win32'
         });
       } catch (npmErr) {}
     }
@@ -215,10 +255,14 @@ async function installFromGithub(repoUrl, options = {}, vaultPath = null) {
       command = `node "${absEntry}"`;
     }
   } else if (fs.existsSync(serverPy) || fs.existsSync(pyProject) || fs.existsSync(reqTxt)) {
-    // Case 3: Python project
-    if (fs.existsSync(reqTxt)) {
+    // Case 3: Python project (async, no shell)
+    if (fs.existsSync(reqTxt) && options.installPythonDeps !== false) {
       try {
-        execSync('pip install -r requirements.txt', { cwd: targetDir, timeout: 90000, stdio: 'ignore' });
+        await execFileAsync('python', ['-m', 'pip', 'install', '--no-input', '-r', 'requirements.txt'], {
+          cwd: targetDir,
+          timeout: 90000,
+          shell: false
+        });
       } catch (e) {}
     }
 
@@ -458,13 +502,24 @@ async function runTool(toolName, args = [], options = {}) {
   }
 
   if (tool.command) {
-    const fullCmd = `${tool.command} ${Array.isArray(args) ? args.join(' ') : args}`;
-    return new Promise((resolve, reject) => {
-      exec(fullCmd, { cwd: tool.dir || process.cwd(), timeout: 30000 }, (err, stdout, stderr) => {
-        if (err) return reject(new Error(stderr || stdout || err.message));
-        resolve({ stdout: stdout.trim(), stderr: stderr.trim() });
+    const parsed = splitCommandArgs(tool.command);
+    if (parsed.length === 0) {
+      throw new Error(`Comando invalido para herramienta "${toolName}".`);
+    }
+    const [bin, ...baseArgs] = parsed;
+    const extraArgs = Array.isArray(args)
+      ? args.map((a) => String(a))
+      : (typeof args === 'string' && args.trim() ? splitCommandArgs(args) : []);
+    try {
+      const { stdout, stderr } = await execFileAsync(bin, [...baseArgs, ...extraArgs], {
+        cwd: tool.dir || process.cwd(),
+        timeout: 30000,
+        shell: false
       });
-    });
+      return { stdout: (stdout || '').trim(), stderr: (stderr || '').trim() };
+    } catch (err) {
+      throw new Error((err && (err.stderr || err.stdout || err.message)) || 'Error ejecutando herramienta');
+    }
   }
 
   throw new Error(`La herramienta "${toolName}" no tiene un comando ejecutable configurado.`);
@@ -502,7 +557,11 @@ function uninstallTool(toolName, vaultPath = null) {
     }
   }
 
-  // Remove Obsidian Note
+  // Remove from registry BEFORE regenerating Vault index so index reflects removal
+  reg.tools.splice(idx, 1);
+  saveToolsRegistry(reg);
+
+  // Remove Obsidian Note and update index
   if (vaultPath && fs.existsSync(vaultPath)) {
     const nPath = path.join(vaultPath, '04_Herramientas', `${tool.id}.md`);
     if (fs.existsSync(nPath)) {
@@ -510,9 +569,6 @@ function uninstallTool(toolName, vaultPath = null) {
     }
     ensureToolsVaultStructure(vaultPath);
   }
-
-  reg.tools.splice(idx, 1);
-  saveToolsRegistry(reg);
 
   return { status: 'ok', message: `Herramienta "${toolName}" desinstalada correctamente.` };
 }

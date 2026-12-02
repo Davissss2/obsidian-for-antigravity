@@ -2,13 +2,45 @@ const vscode = require('vscode');
 const fs = require('fs');
 const path = require('path');
 const os = require('os');
-const { exec } = require('child_process');
-const { detectVaults, getActiveOrConfiguredVault } = require('./src/vault-detector');
+const crypto = require('crypto');
+const { spawn } = require('child_process');
+const { detectVaults, getActiveOrConfiguredVault, ensureOrCreateDefaultVault, isObsidianAppInstalled } = require('./src/vault-detector');
 const syncEngine = require('./src/sync-engine');
 const { installSkillAndRules, refreshBrainRule } = require('./src/skill-installer');
 
 let statusBarItem;
 let currentWebviewView = null;
+let activeSyncTimeout = null;
+
+function escapeHtml(str) {
+  return String(str == null ? '' : str)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+function safeJsonForScript(obj) {
+  return JSON.stringify(obj)
+    .replace(/</g, '\\u003c')
+    .replace(/>/g, '\\u003e')
+    .replace(/&/g, '\\u0026')
+    .replace(/\u2028/g, '\\u2028')
+    .replace(/\u2029/g, '\\u2029');
+}
+
+function isPathInsideVault(vaultPath, targetPath) {
+  if (!vaultPath || !targetPath) return false;
+  const resolvedVault = path.resolve(vaultPath);
+  const resolvedTarget = path.resolve(targetPath);
+  const prefix = resolvedVault.endsWith(path.sep) ? resolvedVault : resolvedVault + path.sep;
+  if (process.platform === 'win32') {
+    return resolvedTarget.toLowerCase() === resolvedVault.toLowerCase()
+      || resolvedTarget.toLowerCase().startsWith(prefix.toLowerCase());
+  }
+  return resolvedTarget === resolvedVault || resolvedTarget.startsWith(prefix);
+}
 
 function getWorkspaceRoot() {
   if (vscode.workspace.workspaceFolders && vscode.workspace.workspaceFolders.length > 0) {
@@ -38,13 +70,17 @@ function openInObsidianApp(vaultName, notePath) {
 }
 
 function fallbackOpenUri(uri) {
-  if (process.platform === 'win32') {
-    exec(`start "" "${uri}"`, () => {});
-  } else if (process.platform === 'darwin') {
-    exec(`open "${uri}"`, () => {});
-  } else {
-    exec(`xdg-open "${uri}"`, () => {});
+  if (typeof uri !== 'string' || !/^obsidian:\/\/open\?vault=[^"'&\s]+&file=[^"'&\s]+$/i.test(uri)) {
+    return;
   }
+  try {
+    const child = process.platform === 'win32'
+      ? spawn('rundll32.exe', ['url.dll,FileProtocolHandler', uri], { detached: true, stdio: 'ignore', shell: false })
+      : (process.platform === 'darwin'
+        ? spawn('open', [uri], { detached: true, stdio: 'ignore', shell: false })
+        : spawn('xdg-open', [uri], { detached: true, stdio: 'ignore', shell: false }));
+    child.unref();
+  } catch (e) {}
 }
 
 function updateStatusBar(vault) {
@@ -88,26 +124,6 @@ const SVGS = {
   download: `<svg class="svg-icon-sm" viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>`,
 };
 
-function runObsidianCli(cliArgs, cwd) {
-  return new Promise((resolve, reject) => {
-    const pluginScriptPath = path.join(os.homedir(), '.gemini', 'config', 'plugins', 'antigravity-obsidian', 'scripts', 'obsidian.js');
-    const legacyScriptPath = path.join(os.homedir(), '.gemini', 'config', 'skills', 'antigravity-obsidian', 'scripts', 'obsidian.js');
-    const runnerSource = path.join(__dirname, 'src', 'obsidian-runner.js');
-    const targetScript = fs.existsSync(pluginScriptPath)
-      ? pluginScriptPath
-      : (fs.existsSync(legacyScriptPath) ? legacyScriptPath : runnerSource);
-    const cmd = `node "${targetScript}" ${cliArgs}`;
-    exec(cmd, { cwd: cwd || getWorkspaceRoot() || process.cwd() }, (err, stdout, stderr) => {
-      if (err) return reject(new Error(stderr || stdout || (err && err.message) || 'Error ejecutando CLI'));
-      try {
-        resolve(JSON.parse(stdout));
-      } catch (e) {
-        resolve({ stdout, raw: true });
-      }
-    });
-  });
-}
-
 async function promptSelectVault(onSuccess) {
   const folderUri = await vscode.window.showOpenDialog({
     canSelectFiles: false,
@@ -150,22 +166,24 @@ class ObsidianPanelProvider {
       webviewView.webview.html = this._getHtmlForWebview(webviewView.webview);
     };
 
-    // Auto-sync on panel open so everything is fresh immediately
+    // Auto-sync asynchronously after rendering initial panel so UI opens immediately
     const config = vscode.workspace.getConfiguration('antigravityObsidian');
     const configuredPath = config.get('vaultPath');
     const configuredLang = config.get('language') || 'auto';
     const configuredUser = config.get('userName') || '';
-    const { ensureOrCreateDefaultVault } = require('./src/vault-detector');
+    const autoSyncEnabled = config.get('autoSync') !== false;
     const vault = ensureOrCreateDefaultVault(configuredPath);
     const workspaceRoot = getWorkspaceRoot();
 
-    if (vault && vault.exists) {
-      try {
-        syncEngine.syncAll(vault.path, workspaceRoot, { language: configuredLang, userName: configuredUser });
-      } catch (e) {}
-    }
-
     updateView();
+
+    if (autoSyncEnabled && vault && vault.exists) {
+      setImmediate(() => {
+        try {
+          syncEngine.syncAll(vault.path, workspaceRoot, { language: configuredLang, userName: configuredUser });
+        } catch (e) {}
+      });
+    }
 
     webviewView.webview.onDidReceiveMessage(async (message) => {
       const currentVault = ensureOrCreateDefaultVault(vscode.workspace.getConfiguration('antigravityObsidian').get('vaultPath'));
@@ -196,8 +214,31 @@ class ObsidianPanelProvider {
         }
 
         case 'openNote': {
-          if (currentVault && currentVault.path && message.path) {
-            openInObsidianApp(currentVault.name, message.path);
+          const requestedNote = message.path || message.note;
+          if (currentVault && currentVault.path && requestedNote) {
+            let noteRel = String(requestedNote).trim();
+            if (/(?:^|[\\/])\.\.(?:[\\/]|$)/.test(noteRel) || path.isAbsolute(noteRel)) break;
+            if (!noteRel.endsWith('.md')) noteRel += '.md';
+            const fullPath = path.resolve(currentVault.path, noteRel);
+            if (isPathInsideVault(currentVault.path, fullPath) && fs.existsSync(fullPath)) {
+              vscode.workspace.openTextDocument(fullPath).then(doc => vscode.window.showTextDocument(doc, { preview: false }));
+            } else {
+              openInObsidianApp(currentVault.name, noteRel.replace(/\.md$/, ''));
+            }
+          }
+          break;
+        }
+
+        case 'requestGraphData': {
+          if (currentVault && currentVault.path && fs.existsSync(currentVault.path)) {
+            try {
+              const lazyGraph = syncEngine.getGraphData(currentVault.path);
+              webviewView.webview.postMessage({ type: 'graphData', data: lazyGraph });
+            } catch (e) {
+              webviewView.webview.postMessage({ type: 'graphData', data: { nodes: [], links: [] } });
+            }
+          } else {
+            webviewView.webview.postMessage({ type: 'graphData', data: { nodes: [], links: [] } });
           }
           break;
         }
@@ -205,12 +246,14 @@ class ObsidianPanelProvider {
         case 'savePersonality': {
           const { userCallsign, aiName, personality } = message;
           const currentConfig = vscode.workspace.getConfiguration('antigravityObsidian');
+          const safeAiName = (aiName || 'Hermes').trim();
+          const safeCallsign = (userCallsign || activeUser || 'Usuario').trim();
           if (userCallsign) {
-            await currentConfig.update('userCallsign', userCallsign, vscode.ConfigurationTarget.Global);
-            await currentConfig.update('userName', userCallsign, vscode.ConfigurationTarget.Global);
+            await currentConfig.update('userCallsign', safeCallsign, vscode.ConfigurationTarget.Global);
+            await currentConfig.update('userName', safeCallsign, vscode.ConfigurationTarget.Global);
           }
           if (aiName) {
-            await currentConfig.update('aiName', aiName, vscode.ConfigurationTarget.Global);
+            await currentConfig.update('aiName', safeAiName, vscode.ConfigurationTarget.Global);
           }
           if (personality) {
             await currentConfig.update('personality', personality, vscode.ConfigurationTarget.Global);
@@ -219,28 +262,28 @@ class ObsidianPanelProvider {
 
           if (currentVault && currentVault.path) {
             syncEngine.ensurePersonality(currentVault.path, {
-              userCallsign: userCallsign || activeUser,
-              aiName: aiName || 'Pedro',
+              userCallsign: safeCallsign,
+              aiName: safeAiName,
               personality,
               personalityConfigured: true,
               forceUpdate: true
             });
             refreshBrainRule(currentVault.path, {
-              userCallsign: userCallsign || activeUser,
-              aiName: aiName || 'Pedro',
+              userCallsign: safeCallsign,
+              aiName: safeAiName,
               personality,
               personalityConfigured: true,
-              userName: userCallsign || activeUser,
+              userName: safeCallsign,
               language: activeLang
             });
             syncEngine.syncAll(currentVault.path, currentRoot, {
-              userCallsign: userCallsign || activeUser,
-              aiName: aiName || 'Pedro',
-              userName: userCallsign || activeUser,
+              userCallsign: safeCallsign,
+              aiName: safeAiName,
+              userName: safeCallsign,
               language: activeLang
             });
             updateView();
-            vscode.window.showInformationMessage(`Identidad configurada: Agente: "${aiName || 'Pedro'}" | Trato hacia ti: "${userCallsign || 'David'}"`);
+            vscode.window.showInformationMessage(`Identidad configurada: Agente: "${safeAiName}" | Trato hacia ti: "${safeCallsign}"`);
           }
           break;
         }
@@ -427,22 +470,8 @@ class ObsidianPanelProvider {
           break;
         }
 
-        case 'openNote': {
-          if (message.note && currentVault && currentVault.path) {
-            let noteRel = message.note;
-            if (!noteRel.endsWith('.md')) noteRel += '.md';
-            const fullPath = path.join(currentVault.path, noteRel);
-            if (fs.existsSync(fullPath)) {
-              vscode.workspace.openTextDocument(fullPath).then(doc => vscode.window.showTextDocument(doc, { preview: false }));
-            } else {
-              openInObsidianApp(currentVault.name, message.note.replace(/\.md$/, ''));
-            }
-          }
-          break;
-        }
-
         case 'openExternal': {
-          if (message.url) {
+          if (message.url && /^https?:\/\//i.test(String(message.url))) {
             vscode.env.openExternal(vscode.Uri.parse(message.url));
           }
           break;
@@ -463,7 +492,6 @@ class ObsidianPanelProvider {
     const config = vscode.workspace.getConfiguration('antigravityObsidian');
     const configuredPath = config.get('vaultPath');
     const detection = detectVaults();
-    const { ensureOrCreateDefaultVault } = require('./src/vault-detector');
     const vault = ensureOrCreateDefaultVault(configuredPath);
     const workspaceRoot = getWorkspaceRoot();
 
@@ -473,7 +501,8 @@ class ObsidianPanelProvider {
     let sessionList = [];
     let projectList = [];
     let toolsList = [];
-    let graphData = { nodes: [], links: [] };
+    // Graph data is loaded lazily via postMessage ('requestGraphData') when opening the Graph tab
+    const graphData = null;
     let isVaultGit = false;
 
     try {
@@ -486,14 +515,12 @@ class ObsidianPanelProvider {
 
     if (vault && vault.path && fs.existsSync(vault.path)) {
       try {
-        syncEngine.migrateToHermes(vault.path);
         hermesQuotas = syncEngine.getHermesQuotas(vault.path);
       } catch (e) {}
 
       stats = syncEngine.getVaultStats(vault.path);
       sessionList = syncEngine.listSessions(vault.path, { limit: 40 });
       projectList = syncEngine.listProjects(vault.path);
-      graphData = syncEngine.getGraphData(vault.path);
       isVaultGit = fs.existsSync(path.join(vault.path, '.git'));
 
       // Read memory list
@@ -575,12 +602,14 @@ class ObsidianPanelProvider {
       personality: config.get('personality')
     });
     const mcpStatus = syncEngine.getMcpStatus(vault ? vault.path : null);
+    const nonce = crypto.randomBytes(16).toString('base64');
 
     return `<!DOCTYPE html>
-<html lang="${effectiveLang}">
+<html lang="${escapeHtml(effectiveLang)}">
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src ${webview.cspSource} 'unsafe-inline'; script-src 'nonce-${nonce}' ${webview.cspSource}; img-src ${webview.cspSource} data:;">
   <title>Obsidian for Antigravity</title>
   <link rel="stylesheet" href="${styleUri}">
 </head>
@@ -617,15 +646,15 @@ class ObsidianPanelProvider {
   <div class="vault-card">
     <div class="vault-top">
       <div class="vault-title">
-        ${SVGS.vault} <span>${vaultName}</span>
+        ${SVGS.vault} <span>${escapeHtml(vaultName)}</span>
       </div>
       <div class="vault-actions">
-        <button class="icon-btn" id="btn-copy-path" data-path="${vaultPath}" title="Copiar ruta">${SVGS.copy}</button>
+        <button class="icon-btn" id="btn-copy-path" data-path="${escapeHtml(vaultPath)}" title="Copiar ruta">${SVGS.copy}</button>
         <button class="icon-btn" id="btn-change-vault" title="Configurar">${SVGS.settings}</button>
       </div>
     </div>
-    <div class="vault-path-badge" title="${vaultPath}">
-      <span>${vaultPath}</span>
+    <div class="vault-path-badge" title="${escapeHtml(vaultPath)}">
+      <span>${escapeHtml(vaultPath)}</span>
     </div>
   </div>
 
@@ -751,12 +780,12 @@ class ObsidianPanelProvider {
       <div class="soul-body">
         <div class="soul-row">
           <strong data-i18n="soul_label">Agente de IA:</strong>
-          <span style="color:#a855f7;font-weight:600;">${personalityInfo.aiName || 'Pedro'}</span>
+          <span style="color:#a855f7;font-weight:600;">${escapeHtml(personalityInfo.aiName || 'Hermes')}</span>
           <span style="font-size:10px;color:var(--text-dim);">— Ingeniero senior autónomo, resolutivo, sin rodeos y CERO emojis</span>
         </div>
         <div class="soul-row">
           <strong>Trato hacia ti:</strong>
-          <span style="color:#34d399;font-weight:600;">${personalityInfo.userCallsign || effectiveUser || 'David'}</span>
+          <span style="color:#34d399;font-weight:600;">${escapeHtml(personalityInfo.userCallsign || effectiveUser || 'Usuario')}</span>
           <span style="font-size:10px;color:var(--text-dim);">(La IA siempre te llamará por este nombre en cada chat)</span>
         </div>
       </div>
@@ -882,19 +911,19 @@ class ObsidianPanelProvider {
     <div class="cards-scroll-container" id="memories-list">
       ${memoryList.length === 0 ? `<div style="color:var(--text-muted);text-align:center;padding:20px;" data-i18n="no_memories">Sin memorias registradas aún</div>` : ''}
       ${memoryList.map(m => `
-        <div class="note-item" data-title="${m.title}" data-cat="${m.category}">
+        <div class="note-item" data-title="${escapeHtml(m.title)}" data-cat="${escapeHtml(m.category)}">
           <div class="note-top">
-            <span class="note-name">${m.title}</span>
-            <span class="tag-badge">${m.category}</span>
+            <span class="note-name">${escapeHtml(m.title)}</span>
+            <span class="tag-badge">${escapeHtml(m.category)}</span>
           </div>
-          <div class="note-snippet">${m.summary}</div>
+          <div class="note-snippet">${escapeHtml(m.summary)}</div>
           <div class="note-foot">
-            <span class="note-date">${m.date}</span>
+            <span class="note-date">${escapeHtml(m.date)}</span>
             <div style="display:flex;gap:6px;">
-              <button class="btn-open-link btn-copy-wikilink" data-title="${m.title}">
+              <button class="btn-open-link btn-copy-wikilink" data-title="${escapeHtml(m.title)}">
                 ${SVGS.copy} <span data-i18n="btn_copy">Copiar</span>
               </button>
-              <button class="btn-open-link btn-open-note" data-note="${m.relPath}">
+              <button class="btn-open-link btn-open-note" data-note="${escapeHtml(m.relPath)}">
                 ${SVGS.open} <span data-i18n="btn_open">Abrir</span>
               </button>
             </div>
@@ -914,15 +943,15 @@ class ObsidianPanelProvider {
     <div class="cards-scroll-container" id="skills-list">
       ${skillList.length === 0 ? `<div style="color:var(--text-muted);text-align:center;padding:20px;" data-i18n="no_skills">Sin skills sincronizadas aún</div>` : ''}
       ${skillList.map(s => `
-        <div class="note-item" data-title="${s.title}">
+        <div class="note-item" data-title="${escapeHtml(s.title)}">
           <div class="note-top">
-            <span class="note-name">${s.title}</span>
-            <span class="tag-badge ${s.scope === 'global' ? 'skill-global' : ''}">${s.scope}</span>
+            <span class="note-name">${escapeHtml(s.title)}</span>
+            <span class="tag-badge ${s.scope === 'global' ? 'skill-global' : ''}">${escapeHtml(s.scope)}</span>
           </div>
-          <div class="note-snippet">${s.desc}</div>
+          <div class="note-snippet">${escapeHtml(s.desc)}</div>
           <div class="note-foot">
             <span class="note-date">Active</span>
-            <button class="btn-open-link btn-open-note" data-note="${s.relPath}">
+            <button class="btn-open-link btn-open-note" data-note="${escapeHtml(s.relPath)}">
               ${SVGS.open} <span data-i18n="btn_open">Abrir</span>
             </button>
           </div>
@@ -953,19 +982,19 @@ class ObsidianPanelProvider {
     <div class="cards-scroll-container" id="sessions-list">
       ${sessionList.length === 0 ? `<div style="color:var(--text-muted);text-align:center;padding:20px;" data-i18n="no_sessions">Sin sesiones registradas aún</div>` : ''}
       ${sessionList.map(s => `
-        <div class="note-item" data-title="${s.title}" data-project="${s.project}">
+        <div class="note-item" data-title="${escapeHtml(s.title)}" data-project="${escapeHtml(s.project)}">
           <div class="note-top">
-            <span class="note-name">${s.title}</span>
-            <span class="tag-badge">${s.project}</span>
+            <span class="note-name">${escapeHtml(s.title)}</span>
+            <span class="tag-badge">${escapeHtml(s.project)}</span>
           </div>
-          <div class="note-snippet">${s.summary}</div>
+          <div class="note-snippet">${escapeHtml(s.summary)}</div>
           <div class="note-foot">
-            <span class="note-date">${s.date}</span>
+            <span class="note-date">${escapeHtml(s.date)}</span>
             <div style="display:flex;gap:6px;">
-              <button class="btn-open-link btn-copy-wikilink" data-title="${s.title}">
+              <button class="btn-open-link btn-copy-wikilink" data-title="${escapeHtml(s.title)}">
                 ${SVGS.copy} <span data-i18n="btn_copy">Copiar</span>
               </button>
-              <button class="btn-open-link btn-open-note" data-note="${s.relPath}">
+              <button class="btn-open-link btn-open-note" data-note="${escapeHtml(s.relPath)}">
                 ${SVGS.open} <span data-i18n="btn_open">Abrir</span>
               </button>
             </div>
@@ -994,24 +1023,24 @@ class ObsidianPanelProvider {
     <div class="cards-scroll-container" id="projects-list">
       ${projectList.length === 0 ? `<div style="color:var(--text-muted);text-align:center;padding:20px;" data-i18n="no_projects">Sin proyectos registrados aún</div>` : ''}
       ${projectList.map(p => `
-        <div class="note-item" data-title="${p.name}" data-stack="${p.stack}">
+        <div class="note-item" data-title="${escapeHtml(p.name)}" data-stack="${escapeHtml(p.stack)}">
           <div class="note-top">
-            <span class="note-name">${p.name}</span>
-            <span class="tag-badge project-badge">${p.stack}</span>
+            <span class="note-name">${escapeHtml(p.name)}</span>
+            <span class="tag-badge project-badge">${escapeHtml(p.stack)}</span>
           </div>
-          <div class="note-snippet">${p.summary}</div>
+          <div class="note-snippet">${escapeHtml(p.summary)}</div>
           <div style="display:flex;flex-wrap:wrap;gap:4px;margin:6px 0;font-size:10px;">
-            ${p.skill ? `<span class="tag-badge skill-global">Skill: ${p.skill}</span>` : ''}
+            ${p.skill ? `<span class="tag-badge skill-global">Skill: ${escapeHtml(p.skill)}</span>` : ''}
             ${p.totalTasks > 0 ? `<span class="tag-badge" style="background:rgba(59,130,246,0.15);color:#60a5fa;">Backlog: ${p.completedTasks}/${p.totalTasks}</span>` : ''}
             ${p.antipatternsCount > 0 ? `<span class="tag-badge" style="background:rgba(239,68,68,0.15);color:#f87171;">${p.antipatternsCount} trampas</span>` : ''}
           </div>
           <div class="note-foot">
-            <span class="note-date">${p.date}</span>
+            <span class="note-date">${escapeHtml(p.date)}</span>
             <div style="display:flex;gap:6px;">
-              <button class="btn-open-link btn-copy-wikilink" data-title="Proyecto: ${p.name}">
+              <button class="btn-open-link btn-copy-wikilink" data-title="Proyecto: ${escapeHtml(p.name)}">
                 ${SVGS.copy} <span data-i18n="btn_copy">Copiar</span>
               </button>
-              <button class="btn-open-link btn-open-note" data-note="${p.relPath}">
+              <button class="btn-open-link btn-open-note" data-note="${escapeHtml(p.relPath)}">
                 ${SVGS.open} <span data-i18n="btn_open">Ficha</span>
               </button>
             </div>
@@ -1087,7 +1116,7 @@ class ObsidianPanelProvider {
   <div class="tab-pane" id="pane-ajustes">
     <div class="field">
       <label data-i18n="settings_user_name_label">Nombre de Usuario (Perfil Hermes):</label>
-      <input type="text" class="input-ctrl" id="setting-user-name" value="${configuredUser || effectiveUser}" data-i18n-ph="settings_user_name_ph" placeholder="Davissss2 o tu alias" style="margin-bottom:12px;">
+      <input type="text" class="input-ctrl" id="setting-user-name" value="${escapeHtml(configuredUser || effectiveUser)}" data-i18n-ph="settings_user_name_ph" placeholder="Tu nombre o alias" style="margin-bottom:12px;">
     </div>
 
     <div class="field">
@@ -1119,17 +1148,17 @@ class ObsidianPanelProvider {
 
       <div class="field">
         <label>Tu Nombre / Callsign (cómo te llama la IA):</label>
-        <input type="text" class="input-ctrl" id="setting-user-callsign" value="${personalityInfo.userCallsign || 'David'}" placeholder="Ej: David, Jefe, Socio...">
+        <input type="text" class="input-ctrl" id="setting-user-callsign" value="${escapeHtml(personalityInfo.userCallsign || effectiveUser || 'Usuario')}" placeholder="Ej: Usuario, Jefe, Socio...">
       </div>
 
       <div class="field" style="margin-top:8px;">
         <label>Nombre del Agente de IA:</label>
-        <input type="text" class="input-ctrl" id="setting-ai-name" value="${personalityInfo.aiName || 'Pedro'}" placeholder="Ej: Pedro, Hermes, Jarvis...">
+        <input type="text" class="input-ctrl" id="setting-ai-name" value="${escapeHtml(personalityInfo.aiName || 'Hermes')}" placeholder="Ej: Hermes, Jarvis, Antigravity...">
       </div>
 
       <div class="field" style="margin-top:8px;">
         <label>Rasgos y Comportamiento:</label>
-        <textarea class="textarea-ctrl" id="setting-personality" rows="2" placeholder="Estilo y comportamiento...">${personalityInfo.personality || 'Completamente autónomo y resolutivo: soluciona problemas de raíz, directo y sin rodeos.'}</textarea>
+        <textarea class="textarea-ctrl" id="setting-personality" rows="2" placeholder="Estilo y comportamiento...">${escapeHtml(personalityInfo.personality || 'Completamente autónomo y resolutivo: soluciona problemas de raíz, directo y sin rodeos.')}</textarea>
       </div>
 
       <button class="btn-action btn-gradient" id="btn-save-personality" style="margin-top:8px;">
@@ -1172,7 +1201,7 @@ class ObsidianPanelProvider {
     <div class="field">
       <label data-i18n="settings_vaults_detected">Bóvedas detectadas en este equipo:</label>
       <div style="font-size:11px; color:var(--text-muted); margin-bottom:8px; line-height:1.6;">
-        ${detection.vaults.map(v => `• <strong>${v.name}</strong><br><span style="font-family:monospace;font-size:10px;color:var(--text-dim);">${v.path}</span>`).join('<br><br>') || 'Ninguna'}
+        ${detection.vaults.map(v => `• <strong>${escapeHtml(v.name)}</strong><br><span style="font-family:monospace;font-size:10px;color:var(--text-dim);">${escapeHtml(v.path)}</span>`).join('<br><br>') || 'Ninguna'}
       </div>
       <button class="btn-action btn-outline" id="btn-select-another">
         ${SVGS.settings} <span data-i18n="btn_select_another">Seleccionar otra carpeta...</span>
@@ -1259,14 +1288,14 @@ class ObsidianPanelProvider {
             <div class="tool-card" style="padding:10px;background:rgba(255,255,255,0.03);border:1px solid var(--card-border);border-radius:8px;">
               <div style="display:flex;justify-content:space-between;align-items:flex-start;">
                 <div>
-                  <div style="font-weight:600;font-size:13px;color:var(--text-bright);">${t.name}</div>
-                  <div style="font-size:10px;color:var(--accent-color);text-transform:uppercase;margin-top:2px;">${t.type || 'tool'} ${t.mcpRegistered ? '• MCP' : ''}</div>
+                  <div style="font-weight:600;font-size:13px;color:var(--text-bright);">${escapeHtml(t.name)}</div>
+                  <div style="font-size:10px;color:var(--accent-color);text-transform:uppercase;margin-top:2px;">${escapeHtml(t.type || 'tool')} ${t.mcpRegistered ? '• MCP' : ''}</div>
                 </div>
-                <button class="btn-icon btn-uninstall-tool" data-name="${t.name}" title="Desinstalar herramienta" style="background:none;border:none;cursor:pointer;color:#f87171;">
+                <button class="btn-icon btn-uninstall-tool" data-name="${escapeHtml(t.name)}" title="Desinstalar herramienta" style="background:none;border:none;cursor:pointer;color:#f87171;">
                   ${SVGS.trash}
                 </button>
               </div>
-              <div style="font-size:11px;color:var(--text-muted);margin-top:6px;line-height:1.4;">${t.description || 'Sin descripción'}</div>
+              <div style="font-size:11px;color:var(--text-muted);margin-top:6px;line-height:1.4;">${escapeHtml(t.description || 'Sin descripción')}</div>
             </div>
           `).join('')}
         </div>
@@ -1277,10 +1306,10 @@ class ObsidianPanelProvider {
   <!-- Toast Bar -->
   <div class="toast-bar" id="toast"></div>
 
-  <script>
-    window.INITIAL_GRAPH_DATA = ${JSON.stringify(graphData)};
+  <script nonce="${nonce}">
+    window.INITIAL_GRAPH_DATA = ${safeJsonForScript(graphData)};
   </script>
-  <script src="${scriptUri}"></script>
+  <script nonce="${nonce}" src="${scriptUri}"></script>
 </body>
 </html>`;
   }
@@ -1303,83 +1332,95 @@ function activate(context) {
     })
   );
 
-  // 2. Automatically install skill, global rules, and run full sync
-  try {
-    const pConfig = vscode.workspace.getConfiguration('antigravityObsidian');
-    const pConfigured = pConfig.get('personalityConfigured');
-    const pLang = pConfig.get('language') || 'auto';
-    const pUser = pConfig.get('userName') || '';
-    if (vault && vault.exists) {
-      try {
-        syncEngine.migrateToHermes(vault.path);
-      } catch (e) {}
-    }
-    installSkillAndRules(vault ? vault.path : null, {
-      // Only propagate true from VS Code settings; never let default false override antigravity-obsidian.json or vault note
-      personalityConfigured: pConfigured === true ? true : undefined,
-      language: pLang,
-      userName: pUser,
-      skipSync: true,
-    });
-    if (vault && vault.exists) {
-      syncEngine.syncAll(vault.path, workspaceRoot, { language: pLang, userName: pUser });
-    }
-  } catch (err) {
-    console.error('Error auto-installing Obsidian skill:', err);
-  }
-
-  // 3. Automatic background sync & file watchers
-  let syncTimeout = null;
-  const triggerDebouncedSync = () => {
-    if (syncTimeout) clearTimeout(syncTimeout);
-    syncTimeout = setTimeout(() => {
-      if (vault && vault.exists) {
+  // 2. Automatically install skill, global rules, and run deferred sync (non-blocking activation)
+  setImmediate(() => {
+    try {
+      const pConfig = vscode.workspace.getConfiguration('antigravityObsidian');
+      const pConfigured = pConfig.get('personalityConfigured');
+      const pLang = pConfig.get('language') || 'auto';
+      const pUser = pConfig.get('userName') || '';
+      const autoSyncEnabled = pConfig.get('autoSync') !== false;
+      const activeVault = ensureOrCreateDefaultVault(pConfig.get('vaultPath'));
+      if (activeVault && activeVault.exists) {
         try {
-          syncEngine.syncAll(vault.path, getWorkspaceRoot());
+          syncEngine.migrateToHermes(activeVault.path);
+        } catch (e) {}
+      }
+      installSkillAndRules(activeVault ? activeVault.path : null, {
+        personalityConfigured: pConfigured === true ? true : undefined,
+        language: pLang,
+        userName: pUser,
+        skipSync: true,
+      });
+      if (autoSyncEnabled && activeVault && activeVault.exists) {
+        syncEngine.syncAll(activeVault.path, getWorkspaceRoot(), { language: pLang, userName: pUser });
+      }
+    } catch (err) {
+      console.error('Error auto-installing Obsidian skill:', err);
+    }
+  });
+
+  // 3. Automatic background sync & file watchers (resolves active vault dynamically & respects autoSync)
+  const triggerDebouncedSync = () => {
+    const cfg = vscode.workspace.getConfiguration('antigravityObsidian');
+    if (cfg.get('autoSync') === false) return;
+    if (activeSyncTimeout) clearTimeout(activeSyncTimeout);
+    activeSyncTimeout = setTimeout(() => {
+      activeSyncTimeout = null;
+      const latestCfg = vscode.workspace.getConfiguration('antigravityObsidian');
+      if (latestCfg.get('autoSync') === false) return;
+      const currentVault = getActiveOrConfiguredVault(latestCfg.get('vaultPath'));
+      if (currentVault && currentVault.exists) {
+        try {
+          syncEngine.syncAll(currentVault.path, getWorkspaceRoot(), {
+            language: latestCfg.get('language') || 'auto',
+            userName: latestCfg.get('userName') || '',
+          });
+          updateStatusBar(currentVault);
           if (currentWebviewView) {
-            currentWebviewView.webview.html = provider._getHtmlForWebview(currentWebviewView.webview);
+            currentWebviewView.webview.postMessage({ type: 'syncComplete' });
           }
         } catch (e) {}
       }
     }, 2500);
   };
-
-  if (vault && vault.exists) {
-    // Watch Antigravity Global Skills directory
-    const globalSkillsDir = path.join(os.homedir(), '.gemini', 'config', 'skills');
-    if (fs.existsSync(globalSkillsDir)) {
-      try {
-        const watcher = fs.watch(globalSkillsDir, { recursive: true }, (event, filename) => {
-          if (filename && !filename.includes('antigravity-obsidian')) {
-            triggerDebouncedSync();
-          }
-        });
-        context.subscriptions.push({ dispose: () => watcher.close() });
-      } catch (e) {}
+  context.subscriptions.push({
+    dispose: () => {
+      if (activeSyncTimeout) {
+        clearTimeout(activeSyncTimeout);
+        activeSyncTimeout = null;
+      }
     }
+  });
 
-    // Periodic auto-sync every 3 minutes
-    const periodicTimer = setInterval(() => {
-      try {
-        syncEngine.syncAll(vault.path, getWorkspaceRoot());
-      } catch (e) {}
-    }, 180000);
-    context.subscriptions.push({ dispose: () => clearInterval(periodicTimer) });
+  // Watch Antigravity Global Skills directory
+  const globalSkillsDir = path.join(os.homedir(), '.gemini', 'config', 'skills');
+  if (fs.existsSync(globalSkillsDir)) {
+    try {
+      const watcher = fs.watch(globalSkillsDir, { recursive: true }, (event, filename) => {
+        if (filename && !filename.includes('antigravity-obsidian')) {
+          triggerDebouncedSync();
+        }
+      });
+      context.subscriptions.push({ dispose: () => watcher.close() });
+    } catch (e) {}
   }
 
-  // 3b. Continuous workspace session tracking without aggressive spamming
-  const sessionModifiedFiles = new Set();
-
-  context.subscriptions.push(
-    vscode.workspace.onDidSaveTextDocument((doc) => {
-      const root = getWorkspaceRoot();
-      if (!root || !doc || !doc.uri) return;
-      const fp = doc.uri.fsPath;
-      if (fp.startsWith(root) && !fp.includes('node_modules') && !fp.includes('.git') && !fp.includes('.agents')) {
-        sessionModifiedFiles.add(path.relative(root, fp));
-      }
-    })
-  );
+  // Periodic auto-sync every 3 minutes (respects autoSync setting and dynamic vault changes)
+  const periodicTimer = setInterval(() => {
+    const latestCfg = vscode.workspace.getConfiguration('antigravityObsidian');
+    if (latestCfg.get('autoSync') === false) return;
+    const currentVault = getActiveOrConfiguredVault(latestCfg.get('vaultPath'));
+    if (currentVault && currentVault.exists) {
+      try {
+        syncEngine.syncAll(currentVault.path, getWorkspaceRoot(), {
+          language: latestCfg.get('language') || 'auto',
+          userName: latestCfg.get('userName') || '',
+        });
+      } catch (e) {}
+    }
+  }, 180000);
+  context.subscriptions.push({ dispose: () => clearInterval(periodicTimer) });
 
   // 4. Status Bar and notification (Zero config, immediate out-of-the-box readiness)
   statusBarItem = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Right, 100);
@@ -1431,53 +1472,7 @@ function activate(context) {
 
   context.subscriptions.push(
     vscode.commands.registerCommand('antigravityObsidian.setPersonality', async () => {
-    const config = vscode.workspace.getConfiguration('antigravityObsidian');
-    const currentName = config.get('aiName') || 'Pedro';
-    const currentCallsign = config.get('userCallsign') || 'David';
-    const currentPersona = config.get('personality') || 'Completamente autónomo y resolutivo: soluciona problemas de raíz, directo y sin rodeos.';
-
-    const newCallsign = await vscode.window.showInputBox({
-      prompt: '¿Cómo quieres que te llame la IA? (Tu nombre o trato preferido)',
-      value: currentCallsign,
-      placeHolder: 'Ej: David, Jefe, Comandante...'
-    });
-    if (newCallsign === undefined) return;
-
-    const newAiName = await vscode.window.showInputBox({
-      prompt: '¿Qué nombre deseas asignarle al agente de IA?',
-      value: currentName,
-      placeHolder: 'Ej: Pedro, Hermes, Jarvis...'
-    });
-    if (newAiName === undefined) return;
-
-    await config.update('userCallsign', newCallsign.trim() || 'David', vscode.ConfigurationTarget.Global);
-    await config.update('userName', newCallsign.trim() || 'David', vscode.ConfigurationTarget.Global);
-    await config.update('aiName', newAiName.trim() || 'Pedro', vscode.ConfigurationTarget.Global);
-    await config.update('personalityConfigured', true, vscode.ConfigurationTarget.Global);
-
-    const { ensureOrCreateDefaultVault } = require('./src/vault-detector');
-    const v = ensureOrCreateDefaultVault(config.get('vaultPath'));
-    if (v && v.exists) {
-      syncEngine.ensurePersonality(v.path, {
-        userCallsign: newCallsign.trim() || 'David',
-        aiName: newAiName.trim() || 'Pedro',
-        personality: currentPersona,
-        personalityConfigured: true,
-        forceUpdate: true
-      });
-      refreshBrainRule(v.path, {
-        userCallsign: newCallsign.trim() || 'David',
-        aiName: newAiName.trim() || 'Pedro',
-        userName: newCallsign.trim() || 'David',
-        personality: currentPersona,
-        personalityConfigured: true
-      });
-      syncEngine.syncAll(v.path, getWorkspaceRoot());
-      if (currentWebviewView) {
-        currentWebviewView.webview.html = provider._getHtmlForWebview(currentWebviewView.webview);
-      }
-    }
-    vscode.window.showInformationMessage(`Identidad guardada: Agente "${newAiName}" | Trato hacia ti: "${newCallsign}"`);
+      await vscode.commands.executeCommand('antigravityObsidian.configurePersonality');
     })
   );
 
@@ -1608,16 +1603,20 @@ function activate(context) {
         return;
       }
       const almaDir = path.join(activeVault.path, '00_Agente');
-      const soulPath = path.join(almaDir, '00 Soul de Antigravity.md');
-      const userPath = path.join(almaDir, '00 Perfil de Usuario.md');
+      const soulPath = fs.existsSync(path.join(almaDir, 'SOUL.md'))
+        ? path.join(almaDir, 'SOUL.md')
+        : path.join(almaDir, '00 Soul de Antigravity.md');
+      const userPath = fs.existsSync(path.join(almaDir, 'USER.md'))
+        ? path.join(almaDir, 'USER.md')
+        : path.join(almaDir, '00 Perfil de Usuario.md');
       const personalityPath = fs.existsSync(path.join(almaDir, '00 AI Personality.md'))
         ? path.join(almaDir, '00 AI Personality.md')
         : path.join(almaDir, '00 Personalidad de la IA.md');
 
       const choice = await vscode.window.showQuickPick([
         { label: '$(sparkle) Ver Personalidad de la IA', description: path.basename(personalityPath), path: personalityPath },
-        { label: '$(account) Ver Perfil de Usuario', description: '00 Perfil de Usuario.md', path: userPath },
-        { label: '$(circuit-board) Ver Soul de Antigravity', description: '00 Soul de Antigravity.md', path: soulPath },
+        { label: '$(account) Ver Perfil de Usuario', description: path.basename(userPath), path: userPath },
+        { label: '$(circuit-board) Ver Soul de Antigravity', description: path.basename(soulPath), path: soulPath },
         { label: '$(eye) Abrir en Panel Lateral', description: 'Webview', action: 'webview' },
       ], { placeHolder: 'Selecciona qué vista de Soul, Perfil o Personalidad consultar' });
 
@@ -1625,7 +1624,7 @@ function activate(context) {
       if (choice.action === 'webview') {
         if (currentWebviewView) {
           currentWebviewView.show?.(true);
-          currentWebviewView.webview.postMessage({ type: 'switchTab', tab: 'hub' });
+          currentWebviewView.webview.postMessage({ type: 'switchTab', tab: 'panel' });
         }
       } else if (fs.existsSync(choice.path)) {
         const doc = await vscode.workspace.openTextDocument(choice.path);
@@ -1895,7 +1894,6 @@ function activate(context) {
       try {
         const encJson = fs.readFileSync(openUris[0].fsPath, 'utf8');
         const res = syncEngine.importVaultEncrypted(activeVault.path, pwd, encJson);
-        syncEngine.syncAll(activeVault.path, getWorkspaceRoot());
         if (currentWebviewView) {
           currentWebviewView.webview.html = provider._getHtmlForWebview(currentWebviewView.webview);
         }
@@ -2114,6 +2112,10 @@ function activate(context) {
 }
 
 function deactivate() {
+  if (activeSyncTimeout) {
+    clearTimeout(activeSyncTimeout);
+    activeSyncTimeout = null;
+  }
   if (statusBarItem) {
     statusBarItem.dispose();
   }

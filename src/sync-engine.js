@@ -2,7 +2,30 @@ const fs = require('fs');
 const path = require('path');
 const os = require('os');
 const crypto = require('crypto');
-const { exec } = require('child_process');
+const zlib = require('zlib');
+const { execFile } = require('child_process');
+
+/**
+ * Writes content to disk only when missing or content actually changed.
+ * Prevents periodic sync write storms across Obsidian / OneDrive / iCloud watchers.
+ */
+function writeFileIfChanged(filePath, content) {
+  try {
+    if (fs.existsSync(filePath)) {
+      const existing = fs.readFileSync(filePath, 'utf8');
+      if (existing === content) return false;
+    }
+  } catch (e) {}
+  fs.writeFileSync(filePath, content, 'utf8');
+  return true;
+}
+
+const BM25_STOPWORDS = new Set([
+  'de', 'el', 'la', 'los', 'las', 'un', 'una', 'unos', 'unas', 'y', 'o', 'en', 'a',
+  'con', 'por', 'para', 'del', 'al', 'que', 'es', 'son', 'fue', 'era', 'como', 'se',
+  'su', 'sus', 'mi', 'mis', 'tu', 'tus', 'the', 'and', 'in', 'on', 'for', 'with', 'to',
+  'at', 'is', 'it', 'this', 'that', 'from', 'by', 'an', 'be', 'or', 'as', 'not', 'no'
+]);
 
 /**
  * Antigravity <-> Obsidian Sync Engine
@@ -364,17 +387,7 @@ function updateBoundedMemory(vaultPath, target, operation, content) {
     };
   }
 
-  fs.writeFileSync(filePath, newContent, 'utf8');
-
-  // Mirror USER.md to legacy profile note if present
-  if (fileName === 'USER.md') {
-    try {
-      const legacyPath = path.join(vaultPath, '00_Agente', 'USER.md');
-      if (fs.existsSync(legacyPath)) {
-        fs.writeFileSync(legacyPath, newContent, 'utf8');
-      }
-    } catch (e) {}
-  }
+  writeFileIfChanged(filePath, newContent);
 
   // Refresh compact bootstrap rule in Antigravity (lightweight: rule only, no full reinstall/syncAll)
   try {
@@ -1692,7 +1705,7 @@ ${bodyText}
 ---
 *Conexiones del Grafo:* [[00 Antigravity Hub]] | [[00 Indice de Skills]]
 `;
-          fs.writeFileSync(obsFile, obsContent, 'utf8');
+          writeFileIfChanged(obsFile, obsContent);
           syncedSkills.push({ name: cleanName, scope: 'global', path: obsFile, description: parsed.description || '' });
         }
       }
@@ -1750,7 +1763,7 @@ ${bodyText}
 ---
 *Conexiones del Grafo:* [[00 Antigravity Hub]] | [[00 Indice de Skills]] | [[Proyecto: ${wsItem.project}]]
 `;
-        try { fs.writeFileSync(projSkillFile, projObsContent, 'utf8'); } catch (e) {}
+        try { writeFileIfChanged(projSkillFile, projObsContent); } catch (e) {}
 
         // B. Also register/mirror in 01_Skills/
         const fileName = `${sanitizeFilename(cleanName)}.md`;
@@ -1758,7 +1771,7 @@ ${bodyText}
         activeFilenames.add(fileName);
         seenSkillNames.add(cleanName.toLowerCase());
 
-        try { fs.writeFileSync(obsFile, projObsContent, 'utf8'); } catch (e) {}
+        try { writeFileIfChanged(obsFile, projObsContent); } catch (e) {}
         syncedSkills.push({ name: cleanName, scope: 'project', project: wsItem.project, path: obsFile, description: parsed.description || '' });
 
         // C. Update project dossier note 02_Proyectos/<safeProj>/ARCHITECTURE.md with skill reference
@@ -1827,12 +1840,12 @@ Total de skills activas sincronizadas: **${syncedSkills.length}**
   if (projList.length > 0) {
     indexMd += `\n## Skills de Proyecto\n| Skill | Descripcion | Nota |\n|---|---|---|\n`;
     for (const s of projList) {
-      indexMd += `| **${s.name}** | ${(s.description || 'Sin descripción').replace(/\r?\n/g, ' ').slice(0, 150)} | [[${sanitizeFilename(`[Proyecto] ${s.name}`)}]] |\n`;
+      indexMd += `| **${s.name}** | ${(s.description || 'Sin descripción').replace(/\r?\n/g, ' ').slice(0, 150)} | [[${sanitizeFilename(s.name)}]] |\n`;
     }
   }
 
   indexMd += `\n---\n*Volver al:* [[00 Antigravity Hub]]\n`;
-  fs.writeFileSync(indexFile, indexMd, 'utf8');
+  writeFileIfChanged(indexFile, indexMd);
 
   return syncedSkills;
 }
@@ -3784,8 +3797,7 @@ function stemToken(word) {
 
   for (const suf of esSuffixes) {
     if (w.length - suf.length >= 3 && w.endsWith(suf)) {
-      w = w.slice(0, -suf.length);
-      break;
+      return w.slice(0, -suf.length);
     }
   }
 
@@ -3806,23 +3818,15 @@ function stemToken(word) {
 
   for (const suf of enSuffixes) {
     if (w.length - suf.length >= 3 && w.endsWith(suf)) {
-      w = w.slice(0, -suf.length);
-      break;
+      return w.slice(0, -suf.length);
     }
   }
 
   return w;
 }
 
-function tokenize(text) {
+function tokenizeBag(text) {
   if (!text) return [];
-  const STOPWORDS = new Set([
-    'de', 'el', 'la', 'los', 'las', 'un', 'una', 'unos', 'unas', 'y', 'o', 'en', 'a',
-    'con', 'por', 'para', 'del', 'al', 'que', 'es', 'son', 'fue', 'era', 'como', 'se',
-    'su', 'sus', 'mi', 'mis', 'tu', 'tus', 'the', 'and', 'in', 'on', 'for', 'with', 'to',
-    'at', 'is', 'it', 'this', 'that', 'from', 'by', 'an', 'be', 'or', 'as', 'not', 'no'
-  ]);
-
   const expanded = text
     .replace(/([a-z])([A-Z])/g, '$1 $2')
     .replace(/[_\-.:/\\()[\]{}'"`]/g, ' ');
@@ -3832,32 +3836,55 @@ function tokenize(text) {
     .normalize('NFD').replace(/[\u0300-\u036f]/g, '')
     .replace(/[^a-z0-9\s]/g, ' ')
     .split(/\s+/)
-    .filter(w => w.length >= 2 && !STOPWORDS.has(w));
+    .filter(w => w.length >= 2 && !BM25_STOPWORDS.has(w));
 
-  const stems = rawWords.map(stemToken).filter(w => w.length >= 2 && !STOPWORDS.has(w));
-  return [...new Set([...rawWords, ...stems])];
+  const bag = [];
+  for (const w of rawWords) {
+    bag.push(w);
+    const s = stemToken(w);
+    if (s !== w && s.length >= 2 && !BM25_STOPWORDS.has(s)) {
+      bag.push(s);
+    }
+  }
+  return bag;
+}
+
+function tokenize(text) {
+  return [...new Set(tokenizeBag(text))];
 }
 
 function computeFullBM25(corpus, queryTokens, k1 = 1.2, b = 0.75) {
   const N = corpus.length;
   if (N === 0 || queryTokens.length === 0) return [];
 
+  const countFreq = (tokens) => {
+    const map = new Map();
+    for (const t of tokens) {
+      map.set(t, (map.get(t) || 0) + 1);
+    }
+    return map;
+  };
+
   const docData = corpus.map(doc => {
-    const tTokens = tokenize(doc.title || doc.name || '');
-    const tagTokens = tokenize((doc.tags || []).join(' '));
-    const sTokens = tokenize(doc.summary || doc.description || '');
-    const bTokens = tokenize(doc.bodyExcerpt || doc.body || doc.solution || '');
+    const tTokens = tokenizeBag(doc.title || doc.name || '');
+    const tagTokens = tokenizeBag((doc.tags || []).join(' '));
+    const sTokens = tokenizeBag(doc.summary || doc.description || '');
+    const bTokens = tokenizeBag(doc.bodyExcerpt || doc.body || doc.solution || '');
 
     const weightedLen = 5.0 * tTokens.length + 3.5 * tagTokens.length + 2.5 * sTokens.length + 1.0 * bTokens.length;
-    const allTokens = [...tTokens, ...tagTokens, ...sTokens, ...bTokens];
+    const tFreq = countFreq(tTokens);
+    const tagFreq = countFreq(tagTokens);
+    const sFreq = countFreq(sTokens);
+    const bFreq = countFreq(bTokens);
+    const uniqueTokens = new Set([...tFreq.keys(), ...tagFreq.keys(), ...sFreq.keys(), ...bFreq.keys()]);
 
     return {
-      tTokens,
-      tagTokens,
-      sTokens,
-      bTokens,
+      tFreq,
+      tagFreq,
+      sFreq,
+      bFreq,
       weightedLen: Math.max(weightedLen, 1),
-      uniqueTokens: new Set(allTokens)
+      uniqueTokens
     };
   });
 
@@ -3880,10 +3907,10 @@ function computeFullBM25(corpus, queryTokens, k1 = 1.2, b = 0.75) {
     for (const q of queryTokens) {
       if (df[q] > 0 && d.uniqueTokens.has(q)) {
         matchedTerms.push(q);
-        const countT = d.tTokens.filter(t => t === q).length;
-        const countTag = d.tagTokens.filter(t => t === q).length;
-        const countS = d.sTokens.filter(t => t === q).length;
-        const countB = d.bTokens.filter(t => t === q).length;
+        const countT = d.tFreq.get(q) || 0;
+        const countTag = d.tagFreq.get(q) || 0;
+        const countS = d.sFreq.get(q) || 0;
+        const countB = d.bFreq.get(q) || 0;
 
         const weightedTF = 5.0 * countT + 3.5 * countTag + 2.5 * countS + 1.0 * countB;
         const idf = Math.log(1 + (N - df[q] + 0.5) / (df[q] + 0.5));
@@ -4166,7 +4193,7 @@ function resetAllData(vaultPath, workspaceRoot) {
         } catch (e) {}
       }
 
-      const obsKnownPrefixes = ['proyecto-', 'antigravity-', 'arquitectura-antigravity', 'protocolo-de-memoria', 'sincronizacion-bidireccional', 'solucion-a-variables', 'latalaya-arquitectura'];
+      const obsKnownPrefixes = ['proyecto-', 'antigravity-', 'arquitectura-antigravity', 'protocolo-de-memoria', 'sincronizacion-bidireccional', 'solucion-a-variables'];
       if (obsKnownPrefixes.some(p => kf.name.startsWith(p))) shouldDelete = true;
 
       if (shouldDelete) {
@@ -4869,18 +4896,21 @@ function exportVaultEncrypted(vaultPath, password) {
 
   const salt = crypto.randomBytes(16);
   const iv = crypto.randomBytes(12);
-  const key = crypto.pbkdf2Sync(password, salt, 100000, 32, 'sha256');
+  const key = crypto.scryptSync(password, salt, 32, { N: 16384, r: 8, p: 1 });
+  const compressed = zlib.gzipSync(Buffer.from(payload, 'utf8'));
   const cipher = crypto.createCipheriv('aes-256-gcm', key, iv);
-  const encrypted = Buffer.concat([cipher.update(payload, 'utf8'), cipher.final()]);
+  const encrypted = Buffer.concat([cipher.update(compressed), cipher.final()]);
   const authTag = cipher.getAuthTag();
 
   return JSON.stringify({
     format: 'antigravity-vault-backup',
-    version: '2.0',
-    salt: salt.toString('hex'),
-    iv: iv.toString('hex'),
-    authTag: authTag.toString('hex'),
-    ciphertext: encrypted.toString('hex'),
+    version: '2.1',
+    kdf: 'scrypt',
+    encoding: 'gzip+base64',
+    salt: salt.toString('base64'),
+    iv: iv.toString('base64'),
+    authTag: authTag.toString('base64'),
+    ciphertext: encrypted.toString('base64'),
   }, null, 2);
 }
 
@@ -4897,18 +4927,23 @@ function importVaultEncrypted(vaultPath, password, encryptedJsonString) {
     throw new Error('El archivo no es un respaldo cifrado de Antigravity válido.');
   }
 
-  const salt = Buffer.from(parsed.salt, 'hex');
-  const iv = Buffer.from(parsed.iv, 'hex');
-  const authTag = Buffer.from(parsed.authTag, 'hex');
-  const ciphertext = Buffer.from(parsed.ciphertext, 'hex');
+  const isV21 = parsed.encoding === 'gzip+base64' || parsed.kdf === 'scrypt';
+  const bufEnc = isV21 ? 'base64' : 'hex';
+  const salt = Buffer.from(parsed.salt, bufEnc);
+  const iv = Buffer.from(parsed.iv, bufEnc);
+  const authTag = Buffer.from(parsed.authTag, bufEnc);
+  const ciphertext = Buffer.from(parsed.ciphertext, bufEnc);
 
-  const key = crypto.pbkdf2Sync(password, salt, 100000, 32, 'sha256');
+  const key = parsed.kdf === 'scrypt'
+    ? crypto.scryptSync(password, salt, 32, { N: 16384, r: 8, p: 1 })
+    : crypto.pbkdf2Sync(password, salt, 100000, 32, 'sha256');
   const decipher = crypto.createDecipheriv('aes-256-gcm', key, iv);
   decipher.setAuthTag(authTag);
 
   let decrypted;
   try {
-    decrypted = Buffer.concat([decipher.update(ciphertext), decipher.final()]).toString('utf8');
+    const rawBuf = Buffer.concat([decipher.update(ciphertext), decipher.final()]);
+    decrypted = isV21 ? zlib.gunzipSync(rawBuf).toString('utf8') : rawBuf.toString('utf8');
   } catch (e) {
     throw new Error('Contraseña incorrecta o archivo de respaldo alterado/dañado.');
   }
@@ -4947,16 +4982,20 @@ function gitCommitVault(vaultPath, message) {
     if (!vaultPath || !fs.existsSync(path.join(vaultPath, '.git'))) {
       return resolve({ gitActive: false });
     }
-    const cleanMsg = (message || 'Sincronizacion Antigravity').replace(/"/g, '\\"');
+    const cleanMsg = String(message || 'Sincronizacion Antigravity').replace(/[\r\n\0]/g, ' ').trim();
     const folders = ['00_Agente', '01_Skills', '02_Proyectos', '03_Sesiones', '04_Herramientas']
       .filter((f) => fs.existsSync(path.join(vaultPath, f)));
     if (folders.length === 0) return resolve({ gitActive: true, committed: false });
-    const cmd = `git add ${folders.join(' ')} && git commit -m "Antigravity: ${cleanMsg}"`;
-    exec(cmd, { cwd: vaultPath }, (err, stdout, stderr) => {
-      if (err) {
-        return resolve({ gitActive: true, committed: false, error: stderr || err.message });
+    execFile('git', ['add', '--', ...folders], { cwd: vaultPath, shell: false }, (addErr, _addOut, addStderr) => {
+      if (addErr) {
+        return resolve({ gitActive: true, committed: false, error: addStderr || addErr.message });
       }
-      resolve({ gitActive: true, committed: true, output: stdout ? stdout.trim() : '' });
+      execFile('git', ['commit', '-m', `Antigravity: ${cleanMsg}`], { cwd: vaultPath, shell: false }, (err, stdout, stderr) => {
+        if (err) {
+          return resolve({ gitActive: true, committed: false, error: stderr || err.message });
+        }
+        resolve({ gitActive: true, committed: true, output: stdout ? stdout.trim() : '' });
+      });
     });
   });
 }
@@ -5486,4 +5525,7 @@ module.exports = {
   ensureHermesCore,
   sanitizeFilename,
   getProjectContextSnapshot,
+  tokenize,
+  computeFullBM25,
+  writeFileIfChanged,
 };

@@ -3541,12 +3541,16 @@ ${milestoneBlocks}
   }
 
   case 'open': {
-    const note = args[0] || 'Antigravity/00 Antigravity Hub';
+    const note = args[0] || '00_Agente/SOUL';
     const clean = note.endsWith('.md') ? note.slice(0, -3) : note;
     const uri = `obsidian://open?vault=${encodeURIComponent(vault.name)}&file=${encodeURIComponent(clean.replace(/\\/g, '/'))}`;
-    if (process.platform === 'win32') exec(`start "" "${uri}"`);
-    else if (process.platform === 'darwin') exec(`open "${uri}"`);
-    else exec(`xdg-open "${uri}"`);
+    const { spawn } = require('child_process');
+    const child = process.platform === 'win32'
+      ? spawn('rundll32.exe', ['url.dll,FileProtocolHandler', uri], { detached: true, stdio: 'ignore', shell: false })
+      : (process.platform === 'darwin'
+        ? spawn('open', [uri], { detached: true, stdio: 'ignore', shell: false })
+        : spawn('xdg-open', [uri], { detached: true, stdio: 'ignore', shell: false }));
+    child.unref();
     console.log(JSON.stringify({ status: 'ok', uri }));
     break;
   }

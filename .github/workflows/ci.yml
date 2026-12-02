@@ -1,0 +1,28 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  test:
+    strategy:
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Syntax check all JS files
+        shell: bash
+        run: |
+          node --check extension.js
+          node --check install-plugin.js
+          node --check media/main.js
+          for f in src/*.js scripts/*.js test/*.js; do node --check "$f"; done
+      - name: Run regression & security test suite
+        run: npm test

@@ -130,113 +130,20 @@ function installMcpSchemas() {
     ? pathsInfo.mcpDirs
     : [path.join(os.homedir(), '.gemini', 'antigravity-ide', 'mcp')];
 
-  const schemas = {
-    'obsidian_project_context': {
-      name: 'obsidian_project_context',
-      description: 'Snapshot compacto (<200 tokens) del proyecto activo: stack, antipatrones, ultima sesion y skills.',
-      parameters: {
-        type: 'object',
-        properties: {
-          project: { type: 'string' },
-          workspacePath: { type: 'string' },
-        },
-      },
-    },
-    'memory_update': {
-      name: 'memory_update',
-      description: 'Actualiza memoria acotada Hermes en 00_Agente/ (USER.md <=1500c, MEMORY.md <=2500c).',
-      parameters: {
-        type: 'object',
-        properties: {
-          target: { type: 'string', enum: ['USER.md', 'MEMORY.md'] },
-          operation: { type: 'string', enum: ['append', 'replace', 'prune'] },
-          content: { type: 'string' },
-        },
-        required: ['target', 'operation', 'content'],
-      },
-    },
-    'skill_get': {
-      name: 'skill_get',
-      description: 'Lee procedimiento operativo de una skill viva desde 01_Skills/ o .agents/skills/.',
-      parameters: {
-        type: 'object',
-        properties: {
-          skill_name: { type: 'string' },
-          workspacePath: { type: 'string' },
-        },
-        required: ['skill_name'],
-      },
-    },
-    'skill_save': {
-      name: 'skill_save',
-      description: 'Crea o actualiza una skill procedural (global o project).',
-      parameters: {
-        type: 'object',
-        properties: {
-          skill_name: { type: 'string' },
-          content: { type: 'string' },
-          description: { type: 'string' },
-          scope: { type: 'string', enum: ['global', 'project'] },
-          version_bump: { type: 'boolean' },
-          triggers: { type: 'array', items: { type: 'string' } },
-          workspacePath: { type: 'string' },
-        },
-        required: ['skill_name', 'content'],
-      },
-    },
-    'obsidian_antipattern': {
-      name: 'obsidian_antipattern',
-      description: 'Gestiona antipatrones de un proyecto (add|list) sincronizados a .agents/rules/.',
-      parameters: {
-        type: 'object',
-        properties: {
-          action: { type: 'string', enum: ['add', 'list'] },
-          rule: { type: 'string' },
-          project: { type: 'string' },
-          workspacePath: { type: 'string' },
-        },
-        required: ['action'],
-      },
-    },
-    'obsidian_session': {
-      name: 'obsidian_session',
-      description: 'Gestiona checkpoints de sesion en 03_Sesiones/ (save|last|list|recall|prune).',
-      parameters: {
-        type: 'object',
-        properties: {
-          action: { type: 'string', enum: ['save', 'last', 'list', 'recall', 'prune'] },
-          project: { type: 'string' },
-          summary: { type: 'string' },
-          content: { type: 'string' },
-          query: { type: 'string' },
-          limit: { type: 'number' },
-          max_days: { type: 'number' },
-          keep_per_project: { type: 'number' },
-          dry_run: { type: 'boolean' },
-          workspacePath: { type: 'string' },
-        },
-        required: ['action'],
-      },
-    },
-    'obsidian_tool': {
-      name: 'obsidian_tool',
-      description: 'Gestiona herramientas dinamicas instaladas por el usuario (list|install|create|run|uninstall).',
-      parameters: {
-        type: 'object',
-        properties: {
-          action: { type: 'string', enum: ['list', 'install', 'create', 'run', 'uninstall'] },
-          repoUrl: { type: 'string' },
-          name: { type: 'string' },
-          description: { type: 'string' },
-          command: { type: 'string' },
-          type: { type: 'string', enum: ['cli', 'script'] },
-          toolName: { type: 'string' },
-          args: { type: 'array', items: { type: 'string' } },
-        },
-        required: ['action'],
-      },
-    },
-  };
+  // Single source of truth: derive all 16 canonical schemas directly from mcp-server.js
+  let schemas = {};
+  try {
+    const mcpServer = require('./mcp-server');
+    if (Array.isArray(mcpServer.TOOLS) && mcpServer.TOOLS.length > 0) {
+      for (const tool of mcpServer.TOOLS) {
+        schemas[tool.name] = {
+          name: tool.name,
+          description: tool.description,
+          parameters: tool.inputSchema || { type: 'object', properties: {} },
+        };
+      }
+    }
+  } catch (e) {}
 
   for (const mcpBase of mcpBaseDirs) {
     const schemaDir = path.join(mcpBase, 'antigravity-obsidian');
@@ -247,7 +154,11 @@ function installMcpSchemas() {
 
     for (const [sName, sData] of Object.entries(schemas)) {
       try {
-        fs.writeFileSync(path.join(schemaDir, `${sName}.json`), JSON.stringify(sData), 'utf8');
+        const destFile = path.join(schemaDir, `${sName}.json`);
+        const serialized = JSON.stringify(sData);
+        if (!fs.existsSync(destFile) || fs.readFileSync(destFile, 'utf8') !== serialized) {
+          fs.writeFileSync(destFile, serialized, 'utf8');
+        }
       } catch (e) {}
     }
 
@@ -646,7 +557,7 @@ function installSkillAndRules(targetVaultPath, options = {}) {
     }
   }
 
-  const helperFiles = ['skill-installer.js', 'sync-engine.js', 'vault-detector.js', 'mcp-server.js', 'tools-engine.js', 'session-start-hook.js', 'plugin-installer.js'];
+  const helperFiles = ['skill-installer.js', 'sync-engine.js', 'vault-detector.js', 'mcp-server.js', 'tools-engine.js', 'session-start-hook.js', 'project-context-fast.js', 'plugin-installer.js'];
   for (const hf of helperFiles) {
     const srcPath = path.join(__dirname, hf);
     const destPath = path.join(scriptsDir, hf);
