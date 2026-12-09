@@ -13,7 +13,7 @@ const skillInstaller = require('./skill-installer');
  */
 
 const PLUGIN_ID = 'antigravity-obsidian';
-const PLUGIN_VERSION = '1.9.3';
+const PLUGIN_VERSION = '1.12.0';
 
 function getPluginDir() {
   return path.join(os.homedir(), '.gemini', 'config', 'plugins', PLUGIN_ID);
@@ -121,7 +121,11 @@ function installAntigravityPlugin(targetVaultPath = null, options = {}) {
     ['obsidian-runner.js', 'obsidian.js'],
     ['mcp-server.js', 'mcp-server.js'],
     ['session-start-hook.js', 'session-start-hook.js'],
+    ['intent-trigger-hook.js', 'intent-trigger-hook.js'],
+    ['skill-gate-hook.js', 'skill-gate-hook.js'],
+    ['stop-checkpoint-hook.js', 'stop-checkpoint-hook.js'],
     ['project-context-fast.js', 'project-context-fast.js'],
+    ['workspace-router.js', 'workspace-router.js'],
     ['sync-engine.js', 'sync-engine.js'],
     ['skill-installer.js', 'skill-installer.js'],
     ['vault-detector.js', 'vault-detector.js'],
@@ -134,7 +138,7 @@ function installAntigravityPlugin(targetVaultPath = null, options = {}) {
     const destPath = path.join(scriptsDir, destName);
     if (fs.existsSync(srcPath)) {
       fs.copyFileSync(srcPath, destPath);
-      if (process.platform !== 'win32' && (destName === 'obsidian.js' || destName === 'mcp-server.js' || destName === 'session-start-hook.js')) {
+      if (process.platform !== 'win32' && (destName === 'obsidian.js' || destName === 'mcp-server.js' || destName === 'session-start-hook.js' || destName === 'intent-trigger-hook.js' || destName === 'skill-gate-hook.js' || destName === 'stop-checkpoint-hook.js')) {
         try { fs.chmodSync(destPath, 0o755); } catch (e) {}
       }
     }
@@ -169,15 +173,46 @@ function installAntigravityPlugin(targetVaultPath = null, options = {}) {
   };
   fs.writeFileSync(path.join(pluginDir, 'mcp_config.json'), JSON.stringify(pluginMcpConfig, null, 2), 'utf8');
 
-  // 4. Write plugin hooks.json (SessionStart project context injector, <175 tokens)
-  const hookScript = path.join(scriptsDir, 'session-start-hook.js').replace(/\\/g, '/');
+  // 4. Write plugin hooks.json (portable relative commands per Antigravity plugin hook spec)
   const hooksConfig = {
     'obsidian-session-context': {
       SessionStart: [
         {
           type: 'command',
-          command: `node "${hookScript}"`,
+          command: 'node ./scripts/session-start-hook.js',
           timeout: 5,
+        },
+      ],
+    },
+    'obsidian-intent-triggers': {
+      PreInvocation: [
+        {
+          type: 'command',
+          command: 'node ./scripts/intent-trigger-hook.js',
+          timeout: 3,
+        },
+      ],
+    },
+    'obsidian-skill-gate': {
+      PreToolUse: [
+        {
+          matcher: 'edit_file|write_file|replace_file_content|multi_replace_file_content|mcp_agy-fast_fast_apply_edits',
+          hooks: [
+            {
+              type: 'command',
+              command: 'node ./scripts/skill-gate-hook.js',
+              timeout: 3,
+            },
+          ],
+        },
+      ],
+    },
+    'obsidian-stop-checkpoint': {
+      Stop: [
+        {
+          type: 'command',
+          command: 'node ./scripts/stop-checkpoint-hook.js',
+          timeout: 4,
         },
       ],
     },

@@ -3381,6 +3381,100 @@ ${milestoneBlocks}
     break;
   }
 
+  case 'scope': {
+    const workspaceRouter = require('./workspace-router');
+    const { flags, positional } = parseFlags(args);
+    const sub = (positional[0] || 'audit').toLowerCase();
+    const csv = (v) => (v ? String(v).split(',').map((s) => s.trim()).filter(Boolean) : undefined);
+
+    if (sub === 'audit') {
+      console.log(JSON.stringify(workspaceRouter.auditGlobalScope(), null, 2));
+      break;
+    }
+    if (sub === 'routes' || sub === 'list') {
+      console.log(JSON.stringify(workspaceRouter.loadRoutesConfig(), null, 2));
+      break;
+    }
+    if (sub === 'inspect') {
+      console.log(JSON.stringify(workspaceRouter.inspectWorkspace(flags.workspace || flags.path || positional[1] || process.cwd()), null, 2));
+      break;
+    }
+    if (sub === 'configure') {
+      const res = workspaceRouter.configureWorkspaceRoute({
+        id: flags.id,
+        workspacePath: flags.workspace || flags.path || positional[1] || process.cwd(),
+        match: csv(flags.match),
+        skills: csv(flags.skills),
+        mandatorySkills: csv(flags.mandatory || flags['mandatory-skills']),
+        readAllSkills: flags['read-all-skills'] !== undefined ? flags['read-all-skills'] !== 'false' : undefined,
+        enforceSkillRead: flags['enforce-skill-read'] !== undefined ? flags['enforce-skill-read'] !== 'false' : undefined,
+        plugins: csv(flags.plugins),
+        projectRules: flags.rules ? String(flags.rules).split('||').map((s) => s.trim()).filter(Boolean) : undefined,
+        hookHint: flags.hint || flags['hook-hint'],
+        obsidianContext: flags['obsidian-context'] !== undefined ? flags['obsidian-context'] !== 'false' : undefined,
+        gitExclude: flags['git-exclude'] === 'true' || flags['git-exclude'] === true,
+      });
+      console.log(JSON.stringify(res, null, 2));
+      break;
+    }
+    if (sub === 'pool-move') {
+      const name = flags.name || positional[1];
+      const kind = (flags.kind || 'skill').toLowerCase();
+      const res = kind === 'mcp'
+        ? workspaceRouter.moveMcpToPool(name, { overwrite: !!flags.overwrite })
+        : workspaceRouter.moveSkillToPool(name, { overwrite: !!flags.overwrite });
+      console.log(JSON.stringify(res, null, 2));
+      break;
+    }
+    if (sub === 'pool-import') {
+      const src = flags.source || flags.path || positional[1];
+      console.log(JSON.stringify(workspaceRouter.importSkillToPool(src, { name: flags.name, overwrite: !!flags.overwrite }), null, 2));
+      break;
+    }
+    if (sub === 'pool-restore') {
+      const name = flags.name || positional[1];
+      console.log(JSON.stringify(workspaceRouter.restoreSkillFromPool(name, { target: flags.target, overwrite: !!flags.overwrite }), null, 2));
+      break;
+    }
+    if (sub === 'trigger-set') {
+      console.log(JSON.stringify(workspaceRouter.setIntentTrigger({
+        id: flags.id || positional[1],
+        keywords: csv(flags.keywords),
+        regex: flags.regex,
+        skills: csv(flags.skills),
+        ruleHint: flags.hint || flags['rule-hint'],
+        match: csv(flags.match),
+        workspacePath: flags.workspace,
+        repeatPerTurn: flags.repeat === 'true' || flags.repeat === true,
+      }), null, 2));
+      break;
+    }
+    if (sub === 'trigger-rm') {
+      console.log(JSON.stringify(workspaceRouter.removeIntentTrigger(flags.id || positional[1]), null, 2));
+      break;
+    }
+    if (sub === 'triggers') {
+      console.log(JSON.stringify({ triggers: workspaceRouter.loadRoutesConfig().triggers || [] }, null, 2));
+      break;
+    }
+    if (sub === 'recommend') {
+      console.log(JSON.stringify(workspaceRouter.recommendWorkspaceScope(flags.workspace || flags.path || positional[1] || process.cwd()), null, 2));
+      break;
+    }
+    if (sub === 'remove') {
+      const res = workspaceRouter.removeWorkspaceRoute({
+        id: flags.id || positional[1],
+        workspacePath: flags.workspace || flags.path,
+        cleanMaterialized: !!flags.clean,
+      });
+      console.log(JSON.stringify(res, null, 2));
+      break;
+    }
+    console.error(JSON.stringify({ error: `Subcomando scope desconocido: ${sub}` }));
+    process.exit(1);
+    break;
+  }
+
   case 'mcp': {
     const syncEngine = getSyncEngine();
     const { flags, positional } = parseFlags(args);

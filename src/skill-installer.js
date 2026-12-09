@@ -146,27 +146,32 @@ function installMcpSchemas() {
   } catch (e) {}
 
   for (const mcpBase of mcpBaseDirs) {
-    const schemaDir = path.join(mcpBase, 'antigravity-obsidian');
-    if (!fs.existsSync(schemaDir)) {
-      try { fs.mkdirSync(schemaDir, { recursive: true }); } catch (e) {}
-    }
-    if (!fs.existsSync(schemaDir)) continue;
+    const targetDirs = [path.join(mcpBase, 'antigravity-obsidian')];
+    const namespacedDir = path.join(mcpBase, 'antigravity-obsidian_antigravity-obsidian');
+    if (fs.existsSync(namespacedDir)) targetDirs.push(namespacedDir);
 
-    for (const [sName, sData] of Object.entries(schemas)) {
-      try {
-        const destFile = path.join(schemaDir, `${sName}.json`);
-        const serialized = JSON.stringify(sData);
-        if (!fs.existsSync(destFile) || fs.readFileSync(destFile, 'utf8') !== serialized) {
-          fs.writeFileSync(destFile, serialized, 'utf8');
-        }
-      } catch (e) {}
-    }
+    for (const schemaDir of targetDirs) {
+      if (!fs.existsSync(schemaDir)) {
+        try { fs.mkdirSync(schemaDir, { recursive: true }); } catch (e) {}
+      }
+      if (!fs.existsSync(schemaDir)) continue;
 
-    for (const legacyFile of LEGACY_DUPLICATE_MCP_SCHEMAS) {
-      const legacyPath = path.join(schemaDir, legacyFile);
-      try {
-        if (fs.existsSync(legacyPath)) fs.unlinkSync(legacyPath);
-      } catch (e) {}
+      for (const [sName, sData] of Object.entries(schemas)) {
+        try {
+          const destFile = path.join(schemaDir, `${sName}.json`);
+          const serialized = JSON.stringify(sData);
+          if (!fs.existsSync(destFile) || fs.readFileSync(destFile, 'utf8') !== serialized) {
+            fs.writeFileSync(destFile, serialized, 'utf8');
+          }
+        } catch (e) {}
+      }
+
+      for (const legacyFile of LEGACY_DUPLICATE_MCP_SCHEMAS) {
+        const legacyPath = path.join(schemaDir, legacyFile);
+        try {
+          if (fs.existsSync(legacyPath)) fs.unlinkSync(legacyPath);
+        } catch (e) {}
+      }
     }
   }
 }
@@ -288,7 +293,7 @@ function buildCompactBrainRule({
       : `- **Identity:** Agent **${aiName}** | User: **${userCallsign}** | Status: pending first-chat calibration. On first turn ask desired agent name, callsign, and style, then run \`node "${normalizedScriptPath}" personality --ai-name "<n>" --user-callsign "<c>" --personality "<p>"\`.`;
 
     const lookupLine = proactiveLookup
-      ? '2. **Obsidian MCP on demand:** Use `obsidian_project_context` (pass `workspacePath` in Antigravity App), `obsidian_triage` (with `project`), `obsidian_peek`, `obsidian_session(action="last")`, or `skill_get` only when relevant.'
+      ? '2. **Auto-injected memory & Obsidian MCP:** `SessionStart` injects project rules/antipatterns/memories and `PreInvocation` auto-recalls matching memories; use `obsidian_peek` for details or `obsidian_triage` / `obsidian_project_context` (with `workspacePath`) on demand.'
       : '2. **Obsidian MCP on demand:** Query vault only when requested or technical history is needed.';
 
     const saveLine = autoSave
@@ -312,7 +317,7 @@ function buildCompactBrainRule({
       '1. **Local context first:** Identify active folder/subproject and apply workspace `.agents/rules/` and `.agents/skills/` before editing or running commands.',
       lookupLine,
       saveLine,
-      '4. **`/obsidian` commands & tools:** Read skill `antigravity-obsidian` (`SKILL.md`) only when user invokes `/obsidian` or manages vault/tools (`obsidian_tool`). Do not invent external tools.',
+      '4. **`/obsidian` commands, tools & scoping:** Read skill `antigravity-obsidian` (`SKILL.md`) only for `/obsidian`, dynamic tools (`obsidian_tool`), or per-folder skill/MCP/hook scoping (`obsidian_workspace_scope`). Do not invent external tools.',
       '',
     ].join('\n');
   }
@@ -322,7 +327,7 @@ function buildCompactBrainRule({
     : `- **Identidad:** Agente **${aiName}** | Trato: **${userCallsign}** | Estado: pendiente calibracion inicial. En primer turno pregunta nombre, trato y estilo, y guarda con \`node "${normalizedScriptPath}" personality --ai-name "<n>" --user-callsign "<c>" --personality "<p>"\`.`;
 
   const lookupLine = proactiveLookup
-    ? '2. **Obsidian MCP bajo demanda:** Usar `obsidian_project_context` (pasar `workspacePath` en Antigravity App), `obsidian_triage` (con `project`), `obsidian_peek`, `obsidian_session(action="last")` o `skill_get` solo cuando aplique.'
+    ? '2. **Memoria automatica y Obsidian MCP:** `SessionStart` inyecta reglas/antipatrones/memorias del proyecto y `PreInvocation` recuerda memorias relevantes al prompt; usa `obsidian_peek` para ampliar o `obsidian_triage` / `obsidian_project_context` (con `workspacePath`) bajo demanda.'
     : '2. **Obsidian MCP bajo demanda:** Consultar boveda solo cuando el usuario lo pida o falte contexto tecnico.';
 
   const saveLine = autoSave
@@ -346,7 +351,7 @@ function buildCompactBrainRule({
     '1. **Contexto local primero:** Identificar carpeta/subproyecto y aplicar `.agents/rules/` y `.agents/skills/` del workspace antes de editar o ejecutar.',
     lookupLine,
     saveLine,
-    '4. **Comandos `/obsidian` y gestion avanzada:** Leer skill `antigravity-obsidian` (`SKILL.md`) solo cuando el usuario invoque `/obsidian` o pida gestion de boveda/tools (`obsidian_tool`). No inventar tools externas.',
+    '4. **Comandos `/obsidian`, tools y scoping:** Leer skill `antigravity-obsidian` (`SKILL.md`) solo para `/obsidian`, tools (`obsidian_tool`) o asignar skills/MCPs/hooks por carpeta (`obsidian_workspace_scope`). No inventar tools externas.',
     '',
   ].join('\n');
 }
@@ -444,10 +449,10 @@ function buildSkillMd({ isEn, vaultName, vaultPath, normalizedScriptPath }) {
       '',
       'Connected Vault: **' + vaultName + '** (`' + vaultPath + '`).',
       '',
-      '## Canonical MCP Tools (16 tools, Priority 1)',
+      '## Canonical MCP Tools (17 tools, Priority 1)',
       '- **Project & Retrieval:** `obsidian_project_context`, `obsidian_triage`, `obsidian_peek`, `obsidian_search`, `obsidian_read_note`',
       '- **Memory & Hermes Loop:** `memory_update`, `obsidian_save_memory`, `obsidian_learn`, `obsidian_antipattern`',
-      '- **Skills:** `skill_get`, `skill_save`',
+      '- **Skills & Scoping:** `skill_get`, `skill_save`, `obsidian_workspace_scope` (`inspect` | `configure` | `remove` | `pool_move` | `pool_import` | `pool_restore` | `set_trigger` | `remove_trigger` | `list_triggers` | `recommend` | `audit` | `list_routes`)',
       '- **Sessions:** `obsidian_session` (`save` | `last` | `list` | `recall` | `prune`)',
       '- **Dynamic Tools & Vault:** `obsidian_tool` (`list` | `install` | `create` | `run` | `uninstall`), `obsidian_status`, `obsidian_sync_all`, `obsidian_open_note`',
       '',
@@ -470,6 +475,7 @@ function buildSkillMd({ isEn, vaultName, vaultPath, normalizedScriptPath }) {
       '| `/obsidian triage <query>` | `node "' + normalizedScriptPath + '" triage "<query>"` | Low-context triage (<80 tokens) |',
       '| `/obsidian peek <note>` | `node "' + normalizedScriptPath + '" peek "<note>"` | Extract exact technical fix |',
       '| `/obsidian tool [install|create|list|run|uninstall]` | `node "' + normalizedScriptPath + '" tool [args]` | Manage dynamic AI tools |',
+      '| `/obsidian scope [audit|inspect|configure|pool-move|routes]` | `node "' + normalizedScriptPath + '" scope [args]` | Scope pool skills, MCPs & hooks per folder |',
       '| `/obsidian mcp [status|install|disable|enable]` | `node "' + normalizedScriptPath + '" mcp [args]` | Manage MCP server safely |',
       '| `/obsidian export [file]` | `node "' + normalizedScriptPath + '" export --password "<pwd>" --output "<file>"` | Export encrypted backup |',
       '| `/obsidian import <file>` | `node "' + normalizedScriptPath + '" import --password "<pwd>" --file "<file>"` | Restore encrypted backup |',
@@ -491,10 +497,10 @@ function buildSkillMd({ isEn, vaultName, vaultPath, normalizedScriptPath }) {
     '',
     'Boveda conectada: **' + vaultName + '** (`' + vaultPath + '`).',
     '',
-    '## Herramientas MCP Canonicas (16 tools, Prioridad 1)',
+    '## Herramientas MCP Canonicas (17 tools, Prioridad 1)',
     '- **Proyecto y Consulta:** `obsidian_project_context`, `obsidian_triage`, `obsidian_peek`, `obsidian_search`, `obsidian_read_note`',
     '- **Memoria y Hermes:** `memory_update`, `obsidian_save_memory`, `obsidian_learn`, `obsidian_antipattern`',
-    '- **Skills:** `skill_get`, `skill_save`',
+    '- **Skills y Scoping por Carpeta:** `skill_get`, `skill_save`, `obsidian_workspace_scope` (`inspect` | `configure` | `remove` | `pool_move` | `pool_import` | `pool_restore` | `set_trigger` | `remove_trigger` | `list_triggers` | `recommend` | `audit` | `list_routes`)',
     '- **Sesiones:** `obsidian_session` (`save` | `last` | `list` | `recall` | `prune`)',
     '- **Tools Dinamicas y Vault:** `obsidian_tool` (`list` | `install` | `create` | `run` | `uninstall`), `obsidian_status`, `obsidian_sync_all`, `obsidian_open_note`',
     '',
@@ -517,6 +523,7 @@ function buildSkillMd({ isEn, vaultName, vaultPath, normalizedScriptPath }) {
     '| `/obsidian triage <query>` | `node "' + normalizedScriptPath + '" triage "<query>"` | Triage de bajo contexto (<80 tokens) |',
     '| `/obsidian peek <nota>` | `node "' + normalizedScriptPath + '" peek "<nota>"` | Extrae solucion tecnica exacta |',
     '| `/obsidian tool [install|create|list|run|uninstall]` | `node "' + normalizedScriptPath + '" tool [args]` | Gestiona tools dinamicas |',
+    '| `/obsidian scope [audit|inspect|configure|pool-move|routes]` | `node "' + normalizedScriptPath + '" scope [args]` | Asigna skills/MCPs de pool y hooks por carpeta |',
     '| `/obsidian mcp [status|install|disable|enable]` | `node "' + normalizedScriptPath + '" mcp [args]` | Gestiona servidor MCP |',
     '| `/obsidian export [archivo]` | `node "' + normalizedScriptPath + '" export --password "<pwd>" --output "<archivo>"` | Exporta respaldo cifrado |',
     '| `/obsidian import <archivo>` | `node "' + normalizedScriptPath + '" import --password "<pwd>" --file "<archivo>"` | Restaura respaldo cifrado |',
@@ -557,7 +564,7 @@ function installSkillAndRules(targetVaultPath, options = {}) {
     }
   }
 
-  const helperFiles = ['skill-installer.js', 'sync-engine.js', 'vault-detector.js', 'mcp-server.js', 'tools-engine.js', 'session-start-hook.js', 'project-context-fast.js', 'plugin-installer.js'];
+  const helperFiles = ['skill-installer.js', 'sync-engine.js', 'vault-detector.js', 'mcp-server.js', 'tools-engine.js', 'session-start-hook.js', 'intent-trigger-hook.js', 'skill-gate-hook.js', 'stop-checkpoint-hook.js', 'project-context-fast.js', 'workspace-router.js', 'plugin-installer.js'];
   for (const hf of helperFiles) {
     const srcPath = path.join(__dirname, hf);
     const destPath = path.join(scriptsDir, hf);

@@ -5,6 +5,27 @@ All notable changes to the **Obsidian for Antigravity** extension will be docume
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.12.0] - 2026-12-09
+
+### Added
+- **Rich Project Memory & Rules Injection in `SessionStart` (`src/project-context-fast.js`, `src/session-start-hook.js`)**: Reads `context-manifest.json` in O(1) to inject recent project memories (title + summary), mandatory `Reglas y Condiciones Obligatorias`, both bullet and numbered antipatterns (`1. **PROHIBIDO**`), latest daily milestone, and workspace-router directives with ancestor-path & alias matching (`crm/erp` -> `crm`, `recodul-erp`) within a clean `1400`-char budget.
+- **Automatic Prompt-Time Memory Recall in `PreInvocation` (`src/intent-trigger-hook.js`)**: Runs fast accent-insensitive TF-IDF/BM25 recall against `context-manifest.json` on `invocationNum === 0`, automatically injecting top 1-2 high-confidence memories deduplicated per conversation (`0` tokens on tool-loop follow-ups or non-matching turns).
+- **Zero-Spam Automatic Session Checkpointing (`src/stop-checkpoint-hook.js`, `Stop`)**: Appends a lightweight daily milestone in `03_Sesiones/YYYY-MM-DD - <project>.md` only when a completed turn actually edited workspace files (throttled, skips if `obsidian_session` already saved, always returns `{}` without blocking).
+
+### Fixed
+- **Fixed Windows `PreToolUse` Skill Gate (`src/skill-gate-hook.js`)**: Parsed real Antigravity `transcript.jsonl` `PLANNER_RESPONSE.tool_calls` entries with double-JSON-encoded Windows paths, ignored `SYSTEM_MESSAGE` injections so the gate never self-bypasses, normalized duplicate slashes, expanded matcher to `replace_file_content|multi_replace_file_content`, and switched `hooks.json` commands to portable `./scripts/...`.
+- **Fixed Vault Index Corruption & Learning Persistence (`src/sync-engine.js`, `src/skill-installer.js`)**: Fixed double-escaped `\\n` and regexes in `syncKnowledgeToVault` that corrupted `00 Indice de Memoria.md`, pointed `recordUserLearning` to `02_Proyectos/<project>/ARCHITECTURE.md` first, parsed numbered antipatterns in `listProjectAntipatterns`, and kept plugin-namespaced MCP schemas (`antigravity-obsidian_antigravity-obsidian`) synchronized.
+
+## [1.11.0] - 2026-12-03
+
+### Added
+- **Zero-Token Workspace Skill/MCP Router (`src/workspace-router.js`)**: Moves project-specific skills and MCP servers out of global auto-discovery into `~/.gemini/skill-pool/` and `~/.gemini/plugin-pool/` (0 tokens in unrelated workspaces) and mounts them natively per folder via `.agents/skills.json`, `.agents/plugins.json`, `.agents/hooks.json`, and `.agents/rules/workflow-rules.md` (with optional `.git/info/exclude`).
+- **Dynamic Intent Skill Triggers (`src/intent-trigger-hook.js`, `PreInvocation`)**: Evaluates accent-insensitive keywords/regex on `lastUserInput` and injects a single 1-line `SKILL.md` directive per matched topic per conversation (`{}` / 0 tokens on non-matching turns and follow-up tool calls).
+- **Deterministic Pre-Edit Skill Gate (`src/skill-gate-hook.js`, `PreToolUse`)**: Optional `enforceSkillRead: true` + `readAllSkills: true` per project verifies via `transcriptPath` that mandatory `SKILL.md` files were read before `edit_file`, `write_file`, or `apply_edits` (never blocks `.agents/` edits; 0ms overhead on read tools).
+- **AI-Configurable MCP Tool (`obsidian_workspace_scope`, 17th Canonical Tool) & CLI (`scope`)**: Lets the agent audit global token waste, move/import skills & MCPs to pools, configure per-folder routes/rules/hooks, manage intent triggers, and run stack-based auto-recommendations (`recommend`).
+- **Sidebar Scope, Pool & Triggers UI**: Added 1-click toggles (`readAllSkills`, `enforceSkillRead`, trigger ON/OFF, auto-recommend & mount, and global-to-pool migration) inside the Skills tab in `extension.js` and `media/main.js`.
+- **Automatic Hook State TTL Cleanup**: Lazily prunes temporary `ag-obsi-hooks/*.json` state files older than 7 days.
+
 ## [1.9.3] - 2026-12-02
 
 ### Security

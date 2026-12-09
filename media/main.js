@@ -1539,6 +1539,43 @@
     });
   });
 
+  // Workspace Scope, Pool & Triggers handlers
+  document.querySelectorAll('.scope-flag-toggle').forEach(chk => {
+    chk.addEventListener('change', () => {
+      const flag = chk.getAttribute('data-flag');
+      if (flag) {
+        vscode.postMessage({ type: 'scopeToggleFlag', flag, value: !!chk.checked });
+      }
+    });
+  });
+
+  const btnScopeRecommend = document.getElementById('btn-scope-recommend');
+  if (btnScopeRecommend) {
+    btnScopeRecommend.addEventListener('click', () => {
+      btnScopeRecommend.disabled = true;
+      vscode.postMessage({ type: 'scopeRecommendApply' });
+    });
+  }
+
+  document.querySelectorAll('.btn-toggle-trigger').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const id = btn.getAttribute('data-id');
+      const enabled = btn.getAttribute('data-enabled') === 'true';
+      if (id) {
+        vscode.postMessage({ type: 'scopeToggleTrigger', id, enabled });
+      }
+    });
+  });
+
+  document.querySelectorAll('.btn-move-to-pool').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const name = btn.getAttribute('data-name');
+      if (name) {
+        vscode.postMessage({ type: 'scopeMoveSkillToPool', name });
+      }
+    });
+  });
+
   // Apply initial language
   applyLanguage(currentLang);
 })();

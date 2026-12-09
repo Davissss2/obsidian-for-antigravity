@@ -13,6 +13,7 @@ const { spawn } = require('child_process');
 const { ensureOrCreateDefaultVault } = require('./vault-detector');
 const syncEngine = require('./sync-engine');
 const toolsEngine = require('./tools-engine');
+const workspaceRouter = require('./workspace-router');
 
 function isPathInsideVault(vaultPath, targetPath) {
   if (!vaultPath || !targetPath) return false;
@@ -283,6 +284,39 @@ const TOOLS = [
         notePath: { type: 'string', description: 'Ruta relativa o nombre de nota' },
       },
       required: ['notePath'],
+    },
+  },
+  {
+    name: 'obsidian_workspace_scope',
+    description: 'Asigna skills/MCPs de pool, reglas fijas, lectura obligatoria y triggers por intencion (PreInvocation/PreToolUse) por carpeta.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        action: { type: 'string', enum: ['inspect', 'configure', 'remove', 'pool_move', 'pool_import', 'pool_restore', 'set_trigger', 'remove_trigger', 'list_triggers', 'recommend', 'audit', 'list_routes'], description: 'Operacion de scoping' },
+        workspacePath: { type: 'string', description: 'Ruta absoluta de la carpeta/proyecto' },
+        id: { type: 'string', description: 'ID unico de ruta o trigger' },
+        match: { type: 'array', items: { type: 'string' }, description: 'Patrones de carpeta/glob (vacio = global en triggers)' },
+        skills: { type: 'array', items: { type: 'string' }, description: 'Skills del pool a montar o activar' },
+        mandatorySkills: { type: 'array', items: { type: 'string' }, description: 'Skills a inyectar por hook SessionStart en este proyecto' },
+        readAllSkills: { type: 'boolean', description: 'true exige leer TODAS las skills locales y montadas del proyecto' },
+        enforceSkillRead: { type: 'boolean', description: 'true bloquea ediciones via PreToolUse hasta leer skills obligatorias' },
+        plugins: { type: 'array', items: { type: 'string' }, description: 'Plugins/MCPs del pool a montar en .agents/plugins.json' },
+        projectRules: { type: 'array', items: { type: 'string' }, description: 'Reglas siempre activas escritas en .agents/rules/workflow-rules.md' },
+        hookHint: { type: 'string', description: 'Directiva compacta inyectada en SessionStart solo en este proyecto' },
+        projectHooks: { type: 'object', description: 'Hooks nativos a fusionar en .agents/hooks.json (opcional)' },
+        obsidianContext: { type: 'boolean', description: 'false silencia el contexto Obsidian en esta carpeta (default true)' },
+        gitExclude: { type: 'boolean', description: 'Anade .agents/*.json/rules a .git/info/exclude (opcional)' },
+        keywords: { type: 'array', items: { type: 'string' }, description: 'Palabras clave que disparan el trigger PreInvocation (set_trigger)' },
+        regex: { type: 'string', description: 'Regex opcional para disparar el trigger PreInvocation (set_trigger)' },
+        ruleHint: { type: 'string', description: 'Regla compacta inyectada cuando salta el trigger (set_trigger)' },
+        repeatPerTurn: { type: 'boolean', description: 'true dispara el trigger en cada turno que coincida (default una vez por sesion)' },
+        kind: { type: 'string', enum: ['skill', 'mcp'], description: 'Tipo para pool_move (default skill)' },
+        name: { type: 'string', description: 'Nombre de skill o servidor MCP para pool_move/pool_import/pool_restore' },
+        sourcePath: { type: 'string', description: 'Ruta origen de carpeta de skill (con SKILL.md) para pool_import' },
+        overwrite: { type: 'boolean', description: 'Sobrescribir si ya existe en pool' },
+        cleanMaterialized: { type: 'boolean', description: 'Limpiar .agents/skills.json y plugins.json al eliminar ruta' },
+      },
+      required: ['action'],
     },
   },
 ];
@@ -895,6 +929,96 @@ async function executeTool(name, args = {}) {
           return { content: [{ type: 'text', text: JSON.stringify(res) }] };
         }
         return { isError: true, content: [{ type: 'text', text: `Accion de tool no valida: ${action}` }] };
+      }
+
+      case 'obsidian_workspace_scope': {
+        const action = (args.action || 'inspect').toLowerCase();
+        if (action === 'audit') {
+          return { content: [{ type: 'text', text: JSON.stringify(workspaceRouter.auditGlobalScope()) }] };
+        }
+        if (action === 'list_routes') {
+          return { content: [{ type: 'text', text: JSON.stringify(workspaceRouter.loadRoutesConfig()) }] };
+        }
+        if (action === 'inspect') {
+          const ws = resolveEffectiveWorkspace(args);
+          return { content: [{ type: 'text', text: JSON.stringify(workspaceRouter.inspectWorkspace(ws)) }] };
+        }
+        if (action === 'configure') {
+          const res = workspaceRouter.configureWorkspaceRoute({
+            id: args.id,
+            workspacePath: args.workspacePath || args.workspace || args.cwd,
+            match: args.match,
+            exact: args.exact,
+            skills: args.skills,
+            mandatorySkills: args.mandatorySkills,
+            readAllSkills: args.readAllSkills,
+            enforceSkillRead: args.enforceSkillRead,
+            plugins: args.plugins,
+            projectRules: args.projectRules,
+            hookHint: args.hookHint,
+            projectHooks: args.projectHooks,
+            obsidianContext: args.obsidianContext,
+            materialize: args.materialize,
+            gitExclude: args.gitExclude,
+          });
+          return { content: [{ type: 'text', text: JSON.stringify(res) }] };
+        }
+        if (action === 'remove') {
+          const res = workspaceRouter.removeWorkspaceRoute({
+            id: args.id,
+            workspacePath: args.workspacePath || args.workspace || args.cwd,
+            cleanMaterialized: args.cleanMaterialized,
+          });
+          return { content: [{ type: 'text', text: JSON.stringify(res) }] };
+        }
+        if (action === 'pool_move') {
+          const kind = (args.kind || 'skill').toLowerCase();
+          const res = kind === 'mcp'
+            ? workspaceRouter.moveMcpToPool(args.name, { overwrite: !!args.overwrite })
+            : workspaceRouter.moveSkillToPool(args.name, { overwrite: !!args.overwrite });
+          return { content: [{ type: 'text', text: JSON.stringify(res) }] };
+        }
+        if (action === 'pool_import') {
+          const res = workspaceRouter.importSkillToPool(args.sourcePath, {
+            name: args.name,
+            overwrite: !!args.overwrite,
+          });
+          return { content: [{ type: 'text', text: JSON.stringify(res) }] };
+        }
+        if (action === 'pool_restore') {
+          const res = workspaceRouter.restoreSkillFromPool(args.name, {
+            target: args.target,
+            overwrite: !!args.overwrite,
+          });
+          return { content: [{ type: 'text', text: JSON.stringify(res) }] };
+        }
+        if (action === 'set_trigger') {
+          const res = workspaceRouter.setIntentTrigger({
+            id: args.id,
+            keywords: args.keywords,
+            regex: args.regex,
+            skills: args.skills,
+            ruleHint: args.ruleHint,
+            match: args.match,
+            workspacePath: args.workspacePath || args.workspace,
+            repeatPerTurn: !!args.repeatPerTurn,
+            enabled: args.enabled,
+          });
+          return { content: [{ type: 'text', text: JSON.stringify(res) }] };
+        }
+        if (action === 'remove_trigger') {
+          const res = workspaceRouter.removeIntentTrigger(args.id || args.name);
+          return { content: [{ type: 'text', text: JSON.stringify(res) }] };
+        }
+        if (action === 'list_triggers') {
+          const cfg = workspaceRouter.loadRoutesConfig();
+          return { content: [{ type: 'text', text: JSON.stringify({ triggers: cfg.triggers || [] }) }] };
+        }
+        if (action === 'recommend') {
+          const ws = resolveEffectiveWorkspace(args);
+          return { content: [{ type: 'text', text: JSON.stringify(workspaceRouter.recommendWorkspaceScope(ws)) }] };
+        }
+        return { isError: true, content: [{ type: 'text', text: `Accion de workspace_scope no valida: ${action}` }] };
       }
 
       default:

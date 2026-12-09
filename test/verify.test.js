@@ -42,7 +42,7 @@ function runChild(scriptPath, stdinObj, cwd) {
   return new Promise((resolve, reject) => {
     const child = spawn(process.execPath, [scriptPath], {
       cwd: cwd || tmpRoot,
-      env: { ...process.env, HOME: fakeHome, USERPROFILE: fakeHome, OBSIDIAN_VAULT_PATH: fakeVault },
+      env: { ...process.env, HOME: fakeHome, USERPROFILE: fakeHome, OBSIDIAN_VAULT_PATH: fakeVault, OBSIDIAN_HOOK_STATE_DIR: path.join(tmpRoot, 'hook-state') },
       stdio: ['pipe', 'pipe', 'pipe'],
     });
     let out = '';
@@ -170,16 +170,16 @@ async function main() {
   assert.strictEqual(pluginRes.status, 'ok');
   assert.deepStrictEqual(pluginRes.surfaces.sort(), ['app', 'cli', 'ide']);
 
-  // Verify all 16 canonical MCP tool schemas are installed (not just 7)
+  // Verify all 17 canonical MCP tool schemas are installed
   const ideSchemasDir = path.join(fakeHome, '.gemini', 'antigravity-ide', 'mcp', 'antigravity-obsidian');
   const installedSchemas = fs.readdirSync(ideSchemasDir).filter((f) => f.endsWith('.json'));
-  assert.strictEqual(installedSchemas.length, 16, `expected 16 MCP schemas, got ${installedSchemas.length}`);
+  assert.strictEqual(installedSchemas.length, 17, `expected 17 MCP schemas, got ${installedSchemas.length}`);
 
   // Verify standalone ZIP bundle installer layout (install-plugin.js beside scripts/ without src/)
   const fakeBundleDir = path.join(tmpRoot, 'zip-bundle');
   fs.mkdirSync(path.join(fakeBundleDir, 'scripts'), { recursive: true });
   fs.copyFileSync(path.join(repoRoot, 'install-plugin.js'), path.join(fakeBundleDir, 'install-plugin.js'));
-  for (const f of ['plugin-installer.js', 'skill-installer.js', 'vault-detector.js', 'sync-engine.js', 'mcp-server.js', 'tools-engine.js', 'project-context-fast.js', 'session-start-hook.js']) {
+  for (const f of ['plugin-installer.js', 'skill-installer.js', 'vault-detector.js', 'sync-engine.js', 'mcp-server.js', 'tools-engine.js', 'project-context-fast.js', 'workspace-router.js', 'session-start-hook.js', 'intent-trigger-hook.js', 'skill-gate-hook.js', 'stop-checkpoint-hook.js']) {
     fs.copyFileSync(path.join(repoRoot, 'src', f), path.join(fakeBundleDir, 'scripts', f));
   }
   const bundleStatus = await runChild(path.join(fakeBundleDir, 'install-plugin.js'), '', fakeBundleDir);
@@ -211,17 +211,264 @@ async function main() {
   assert.strictEqual(fs.existsSync(path.join(cfgDir, 'rules', 'obsidian-brain.md')), false);
   assert.strictEqual(fs.existsSync(path.join(cfgDir, 'skills', 'antigravity-obsidian')), false);
 
-  // 3. SessionStart hook
+  // 1d. Verify syncKnowledgeToVault index has real newlines & recordUserLearning writes into ARCHITECTURE.md
+  syncEngine.syncKnowledgeToVault(fakeVault);
+  const memIdxText = fs.readFileSync(path.join(fakeVault, '00_Agente', 'Memorias', '00 Indice de Memoria.md'), 'utf8');
+  assert.ok(!memIdxText.includes('\\n'), '00 Indice de Memoria.md must not contain literal \\n escapes');
+  assert.ok(memIdxText.includes('Activar journal_mode WAL'), '00 Indice de Memoria.md must contain real memory summary');
+
+  syncEngine.recordUserLearning(fakeVault, 'Usar siempre consultas parametrizadas', { project: 'my-cool-app', workspacePath: fakeWs });
+  const archAfterLearn = fs.readFileSync(path.join(fakeVault, '02_Proyectos', 'my-cool-app', 'ARCHITECTURE.md'), 'utf8');
+  assert.ok(archAfterLearn.includes('Usar siempre consultas parametrizadas'), 'recordUserLearning must persist into 02_Proyectos/<proj>/ARCHITECTURE.md');
+  // Also add a numbered antipattern to verify both numbered & bullet antipatterns are extracted
+  fs.writeFileSync(
+    path.join(fakeVault, '02_Proyectos', 'my-cool-app', 'ARCHITECTURE.md'),
+    archAfterLearn.replace('## Anti-Patrones y Trampas Prohibidas del Proyecto', '## Anti-Patrones y Trampas Prohibidas del Proyecto\n1. **PROHIBIDO hardcodear claves API en frontend**'),
+    'utf8'
+  );
+  const apsAfterNum = syncEngine.listProjectAntipatterns(fakeVault, 'my-cool-app');
+  assert.ok(apsAfterNum.some((a) => a.includes('hardcodear claves API')), 'listProjectAntipatterns must parse numbered list items');
+
+  // 3. SessionStart hook (rich memories, rules, numbered antipatterns, and subfolder ancestor match)
+  const subWs = path.join(fakeWs, 'apps', 'api');
+  fs.mkdirSync(subWs, { recursive: true });
   const hookOut = await runChild(path.join(pluginRes.pluginDir, 'scripts', 'session-start-hook.js'), {
-    conversationId: 'ci-1', workspacePaths: [fakeWs], cwd: fakeWs,
+    conversationId: 'ci-1', workspacePaths: [subWs], cwd: subWs,
   });
   assert.strictEqual(hookOut.code, 0);
   const sysMsg = JSON.parse(hookOut.out).injectSteps[0].systemMessage.systemMessage;
-  assert.ok(sysMsg.length <= 700);
-  assert.ok(sysMsg.includes('my-cool-app') && sysMsg.includes('Nunca usar fs sync') && sysMsg.includes('deploy-cool'));
+  assert.ok(sysMsg.length <= 1400, `SessionStart exceeded 1400 chars: ${sysMsg.length}`);
+  assert.ok(sysMsg.includes('my-cool-app') && sysMsg.includes('Nunca usar fs sync') && sysMsg.includes('hardcodear claves API') && sysMsg.includes('deploy-cool'));
+  assert.ok(sysMsg.includes('SQLite WAL Concurrency Fix'), 'SessionStart must inject recent project memories');
+  assert.ok(sysMsg.includes('Usar siempre consultas parametrizadas'), 'SessionStart must inject project mandatory rules');
   assert.ok(!sysMsg.includes('unrelated-proj'));
 
-  // 4. Consolidated 16-tool MCP server from non-workspace CWD
+  // 3b. Workspace Router: zero-token skill/MCP pool, folder materialization, mandatory hook & opt-out
+  const workspaceRouter = require(path.join(repoRoot, 'src', 'workspace-router.js'));
+  const noisySkillDir = path.join(fakeHome, '.agents', 'skills', 'noisy-erp');
+  fs.mkdirSync(noisySkillDir, { recursive: true });
+  fs.writeFileSync(path.join(noisySkillDir, 'SKILL.md'), '---\nname: noisy-erp\ndescription: Heavy ERP skill\n---\n# ERP\n', 'utf8');
+
+  let rejectedTraversal = false;
+  try {
+    workspaceRouter.moveSkillToPool('../evil');
+  } catch (e) {
+    rejectedTraversal = true;
+  }
+  assert.strictEqual(rejectedTraversal, true, 'moveSkillToPool must reject path traversal');
+
+  const movedSkill = workspaceRouter.moveSkillToPool('noisy-erp');
+  assert.strictEqual(movedSkill.status, 'moved_to_pool');
+  assert.strictEqual(fs.existsSync(noisySkillDir), false, 'global noisy skill must be removed after moving to pool');
+  assert.strictEqual(fs.existsSync(path.join(fakeHome, '.gemini', 'skill-pool', 'noisy-erp', 'SKILL.md')), true);
+
+  const movedMcp = workspaceRouter.moveMcpToPool('other-mcp');
+  assert.strictEqual(movedMcp.status, 'moved_to_pool');
+  assert.strictEqual(fs.existsSync(path.join(fakeHome, '.gemini', 'plugin-pool', 'other-mcp', 'mcp_config.json')), true);
+  const globalMcpAfterPool = JSON.parse(fs.readFileSync(path.join(cfgDir, 'mcp_config.json'), 'utf8'));
+  assert.strictEqual(globalMcpAfterPool.mcpServers['other-mcp'], undefined, 'global MCP must be removed after moving to plugin pool');
+
+  const routeRes = workspaceRouter.configureWorkspaceRoute({
+    workspacePath: fakeWs,
+    skills: ['noisy-erp'],
+    mandatorySkills: ['noisy-erp'],
+    readAllSkills: true,
+    enforceSkillRead: true,
+    plugins: ['other-mcp'],
+    projectRules: ['Usar siempre transacciones SQL', 'Validar inputs antes de guardar'],
+    hookHint: 'Revisar noisy-erp primero',
+    projectHooks: {
+      'ci-guard': { PreInvocation: [{ type: 'command', command: 'echo ok' }] },
+    },
+  });
+  assert.strictEqual(routeRes.status, 'ok');
+  const mountedSkills = JSON.parse(fs.readFileSync(path.join(fakeWs, '.agents', 'skills.json'), 'utf8'));
+  assert.deepStrictEqual(mountedSkills.entries[0], { path: '~/.gemini/skill-pool', include_only: ['noisy-erp'] });
+  const mountedPlugins = JSON.parse(fs.readFileSync(path.join(fakeWs, '.agents', 'plugins.json'), 'utf8'));
+  assert.deepStrictEqual(mountedPlugins.entries[0], { path: '~/.gemini/plugin-pool', include_only: ['other-mcp'] });
+  const mountedHooks = JSON.parse(fs.readFileSync(path.join(fakeWs, '.agents', 'hooks.json'), 'utf8'));
+  assert.ok(mountedHooks['ci-guard']);
+  const workflowRules = fs.readFileSync(path.join(fakeWs, '.agents', 'rules', 'workflow-rules.md'), 'utf8');
+  assert.ok(workflowRules.includes('Usar siempre transacciones SQL'));
+
+  // Hook must enforce readAllSkills (both local deploy-cool + pool noisy-erp) + hookHint inside 1400-char budget
+  const hookScopedOut = await runChild(path.join(pluginRes.pluginDir, 'scripts', 'session-start-hook.js'), {
+    conversationId: 'ci-2', workspacePaths: [fakeWs], cwd: fakeWs,
+  });
+  assert.strictEqual(hookScopedOut.code, 0);
+  const scopedSysMsg = JSON.parse(hookScopedOut.out).injectSteps[0].systemMessage.systemMessage;
+  assert.ok(scopedSysMsg.length <= 1400, `hook output exceeded 1400 chars: ${scopedSysMsg.length}`);
+  assert.ok(scopedSysMsg.includes('noisy-erp') && scopedSysMsg.includes('deploy-cool'), 'readAllSkills must include both pool and local skills');
+  assert.ok(scopedSysMsg.includes('Hook proyecto: Revisar noisy-erp primero'));
+
+  // 3c. PreToolUse skill gate: blocks edit_file until required SKILL.md files are read
+  // Verify real Antigravity transcript.jsonl format (SYSTEM_MESSAGE with read_file mention MUST NOT bypass,
+  // and PLANNER_RESPONSE.tool_calls with double-JSON-encoded Windows paths MUST pass!)
+  const fakeTranscript = path.join(tmpRoot, 'transcript.jsonl');
+  fs.writeFileSync(fakeTranscript, [
+    JSON.stringify({
+      step_index: 2,
+      type: 'SYSTEM_MESSAGE',
+      content: 'Skills obligatorias (bloqueo antes de editar, leer con read_file): noisy-erp (C:/Users/x/.gemini/skill-pool/noisy-erp/SKILL.md), deploy-cool (C:/Users/x/deploy-cool/SKILL.md)',
+    }),
+    JSON.stringify({
+      systemMessage: { systemMessage: 'Skills obligatorias: noisy-erp (noisy-erp/SKILL.md), deploy-cool (deploy-cool/SKILL.md)' },
+    }),
+  ].join('\n') + '\n', 'utf8');
+
+  const gateBlocked = await runChild(path.join(pluginRes.pluginDir, 'scripts', 'skill-gate-hook.js'), {
+    conversationId: 'ci-gate-1',
+    workspacePaths: [fakeWs],
+    cwd: fakeWs,
+    transcriptPath: fakeTranscript,
+    toolCall: { name: 'edit_file', args: { Path: path.join(fakeWs, 'index.js') } },
+  });
+  assert.strictEqual(gateBlocked.code, 0);
+  const gateBlockedRes = JSON.parse(gateBlocked.out);
+  assert.strictEqual(gateBlockedRes.decision, 'deny', 'skill gate must deny edits even when SYSTEM_MESSAGE mentions read_file + SKILL.md');
+  assert.ok(gateBlockedRes.reason.includes('noisy-erp') && gateBlockedRes.reason.includes('deploy-cool'));
+
+  // Edits inside .agents/ must never be self-blocked
+  const gateAgents = await runChild(path.join(pluginRes.pluginDir, 'scripts', 'skill-gate-hook.js'), {
+    conversationId: 'ci-gate-1',
+    workspacePaths: [fakeWs],
+    cwd: fakeWs,
+    transcriptPath: fakeTranscript,
+    toolCall: { name: 'edit_file', args: { Path: path.join(fakeWs, '.agents', 'rules', 'workflow-rules.md') } },
+  });
+  assert.deepStrictEqual(JSON.parse(gateAgents.out), { decision: 'allow' }, 'skill gate must allow .agents/ edits');
+
+  // After real PLANNER_RESPONSE.tool_calls records read_file with double-JSON-encoded Windows paths, gate allows edit
+  const winStyleNoisy = path.join(fakeHome, '.gemini', 'skill-pool', 'noisy-erp', 'SKILL.md').replace(/\//g, '\\');
+  const winStyleLocal = path.join(fakeWs, '.agents', 'skills', 'deploy-cool', 'SKILL.md').replace(/\//g, '\\');
+  fs.appendFileSync(fakeTranscript, [
+    JSON.stringify({
+      step_index: 6,
+      type: 'PLANNER_RESPONSE',
+      tool_calls: [
+        { name: 'read_file', args: { Path: JSON.stringify(winStyleNoisy) } },
+        { name: 'read_file', args: { Path: JSON.stringify(winStyleLocal) } },
+      ],
+    }),
+  ].join('\n') + '\n', 'utf8');
+  const gatePassed = await runChild(path.join(pluginRes.pluginDir, 'scripts', 'skill-gate-hook.js'), {
+    conversationId: 'ci-gate-1',
+    workspacePaths: [fakeWs],
+    cwd: fakeWs,
+    transcriptPath: fakeTranscript,
+    toolCall: { name: 'edit_file', args: { Path: path.join(fakeWs, 'index.js') } },
+  });
+  assert.deepStrictEqual(JSON.parse(gatePassed.out), { decision: 'allow' }, 'skill gate must emit decision=allow once required SKILL.md files are read');
+
+  // 3d. PreInvocation dynamic intent triggers + automatic memory recall + invocationNum guard
+  const uiSkillSrc = path.join(tmpRoot, 'ext-ui-skill');
+  fs.mkdirSync(uiSkillSrc, { recursive: true });
+  fs.writeFileSync(path.join(uiSkillSrc, 'SKILL.md'), '---\nname: antislop-ui\ndescription: Pro UI skill\n---\n# UI\n', 'utf8');
+  const importedUi = workspaceRouter.importSkillToPool(uiSkillSrc, { name: 'antislop-ui', overwrite: true });
+  assert.strictEqual(importedUi.status, 'imported_to_pool');
+  workspaceRouter.setIntentTrigger({
+    id: 'ui-design',
+    keywords: ['ui', 'diseño', 'css'],
+    skills: ['antislop-ui'],
+    ruleHint: 'Evitar gradientes genericos',
+  });
+
+  // Follow-up invocationNum > 0 must immediately emit {} (0 tokens)
+  const intentFollowup = await runChild(path.join(pluginRes.pluginDir, 'scripts', 'intent-trigger-hook.js'), {
+    conversationId: 'ci-intent-1', invocationNum: 2, workspacePaths: [fakeWs], cwd: fakeWs, lastUserInput: 'Mejora el diseno UI y SQLite WAL busy_timeout',
+  });
+  assert.deepStrictEqual(JSON.parse(intentFollowup.out), {}, 'invocationNum > 0 must skip immediately with {}');
+
+  const intentMiss = await runChild(path.join(pluginRes.pluginDir, 'scripts', 'intent-trigger-hook.js'), {
+    conversationId: 'ci-intent-1', invocationNum: 0, workspacePaths: [fakeWs], cwd: fakeWs, lastUserInput: 'Vale hazlo ahora porfa',
+  });
+  assert.deepStrictEqual(JSON.parse(intentMiss.out), {}, 'casual prompt must emit {} (0 tokens)');
+
+  const intentHit = await runChild(path.join(pluginRes.pluginDir, 'scripts', 'intent-trigger-hook.js'), {
+    conversationId: 'ci-intent-1', invocationNum: 0, workspacePaths: [fakeWs], cwd: fakeWs, lastUserInput: 'Mejora el diseno UI de esta pantalla',
+  });
+  const intentHitMsg = JSON.parse(intentHit.out).injectSteps[0].systemMessage.systemMessage;
+  assert.ok(intentHitMsg.includes('[Skill Trigger: ui-design]') && intentHitMsg.includes('antislop-ui/SKILL.md') && intentHitMsg.includes('Evitar gradientes genericos'));
+
+  // Automatic memory recall on relevant technical prompt (SQLite WAL)
+  const intentMemHit = await runChild(path.join(pluginRes.pluginDir, 'scripts', 'intent-trigger-hook.js'), {
+    conversationId: 'ci-intent-1', invocationNum: 0, workspacePaths: [fakeWs], cwd: fakeWs, lastUserInput: 'Tengo error SQLITE_BUSY de concurrencia WAL en sqlite',
+  });
+  const intentMemMsg = JSON.parse(intentMemHit.out).injectSteps[0].systemMessage.systemMessage;
+  assert.ok(intentMemMsg.includes('[Obsidian Memory Recall]') && intentMemMsg.includes('SQLite WAL Concurrency Fix'), 'PreInvocation must auto-recall relevant project memory');
+
+  // Same memory must not repeat again in same conversationId
+  const intentMemDedupe = await runChild(path.join(pluginRes.pluginDir, 'scripts', 'intent-trigger-hook.js'), {
+    conversationId: 'ci-intent-1', invocationNum: 0, workspacePaths: [fakeWs], cwd: fakeWs, lastUserInput: 'Sigue fallando SQLite WAL concurrency',
+  });
+  assert.deepStrictEqual(JSON.parse(intentMemDedupe.out), {}, 'already-recalled memory must not repeat in same conversationId');
+
+  // 3d-bis. Stop hook automatic zero-spam session checkpointing
+  const stopTranscript = path.join(tmpRoot, 'stop-transcript.jsonl');
+  fs.writeFileSync(stopTranscript, [
+    JSON.stringify({ step_index: 0, type: 'USER_INPUT', content: 'Arreglar timeout de SQLite' }),
+    JSON.stringify({
+      step_index: 1,
+      type: 'PLANNER_RESPONSE',
+      tool_calls: [{ name: 'edit_file', args: { Path: JSON.stringify(path.join(fakeWs, 'db.js')) } }],
+    }),
+  ].join('\n') + '\n', 'utf8');
+  const stopOut = await runChild(path.join(pluginRes.pluginDir, 'scripts', 'stop-checkpoint-hook.js'), {
+    conversationId: 'ci-stop-1',
+    terminationReason: 'NO_TOOL_CALL',
+    continuationActive: false,
+    workspacePaths: [fakeWs],
+    cwd: fakeWs,
+    transcriptPath: stopTranscript,
+    lastUserInput: 'Arreglar timeout de SQLite',
+  });
+  assert.strictEqual(stopOut.code, 0);
+  assert.deepStrictEqual(JSON.parse(stopOut.out), {}, 'Stop hook must always emit {} (never block)');
+  const todayStr = new Date().toISOString().split('T')[0];
+  const autoSesFile = path.join(fakeVault, '03_Sesiones', `${todayStr} - my-cool-app.md`);
+  assert.ok(fs.existsSync(autoSesFile), 'Stop hook must write daily session checkpoint when turn edited files');
+  const autoSesContent = fs.readFileSync(autoSesFile, 'utf8');
+  assert.ok(autoSesContent.includes('Arreglar timeout de SQLite') && autoSesContent.includes('`db.js`'));
+
+  // 3e. Stack auto-recommendation + hook state TTL cleanup
+  const uiWs = path.join(tmpRoot, 'landing-next');
+  fs.mkdirSync(uiWs, { recursive: true });
+  fs.writeFileSync(path.join(uiWs, 'package.json'), JSON.stringify({ name: 'landing-next', dependencies: { react: '^19.0.0', tailwindcss: '^4.0.0' } }), 'utf8');
+  const rec = workspaceRouter.recommendWorkspaceScope(uiWs);
+  assert.ok(rec.recommendedSkills.some((s) => s.name === 'antislop-ui'), 'recommend must suggest antislop-ui for React+Tailwind repo');
+
+  const hookStateDir = path.join(tmpRoot, 'hook-state-ttl');
+  fs.mkdirSync(hookStateDir, { recursive: true });
+  const prevStateEnv = process.env.OBSIDIAN_HOOK_STATE_DIR;
+  process.env.OBSIDIAN_HOOK_STATE_DIR = hookStateDir;
+  const staleFile = path.join(hookStateDir, 'stale-conv.json');
+  const freshFile = path.join(hookStateDir, 'fresh-conv.json');
+  fs.writeFileSync(staleFile, '{}', 'utf8');
+  fs.writeFileSync(freshFile, '{}', 'utf8');
+  const tenDaysAgo = new Date(Date.now() - 10 * 24 * 60 * 60 * 1000);
+  fs.utimesSync(staleFile, tenDaysAgo, tenDaysAgo);
+  const pruneRes = workspaceRouter.pruneOldHookStates(7, true);
+  if (prevStateEnv === undefined) delete process.env.OBSIDIAN_HOOK_STATE_DIR;
+  else process.env.OBSIDIAN_HOOK_STATE_DIR = prevStateEnv;
+  assert.strictEqual(pruneRes.pruned, 1);
+  assert.strictEqual(fs.existsSync(staleFile), false);
+  assert.strictEqual(fs.existsSync(freshFile), true);
+
+  // Opt-out folder must emit {} (0 tokens)
+  const silentWs = path.join(tmpRoot, 'silent-scratch');
+  fs.mkdirSync(silentWs, { recursive: true });
+  workspaceRouter.configureWorkspaceRoute({
+    id: 'silent-scratch',
+    workspacePath: silentWs,
+    obsidianContext: false,
+  });
+  const hookSilentOut = await runChild(path.join(pluginRes.pluginDir, 'scripts', 'session-start-hook.js'), {
+    conversationId: 'ci-3', workspacePaths: [silentWs], cwd: silentWs,
+  });
+  assert.strictEqual(hookSilentOut.code, 0);
+  assert.deepStrictEqual(JSON.parse(hookSilentOut.out), {});
+
+  // 4. Consolidated 17-tool MCP server from non-workspace CWD
   const mcpResponses = await new Promise((resolve, reject) => {
     const child = spawn(process.execPath, [path.join(pluginRes.pluginDir, 'scripts', 'mcp-server.js')], {
       cwd: tmpRoot,
@@ -238,7 +485,7 @@ async function main() {
         if (!line.trim()) continue;
         const msg = JSON.parse(line);
         if (msg.id) resMap[msg.id] = msg;
-        if (Object.keys(resMap).length >= 10) {
+        if (Object.keys(resMap).length >= 11) {
           child.kill();
           resolve(resMap);
         }
@@ -256,14 +503,15 @@ async function main() {
       { jsonrpc: '2.0', id: 8, method: 'tools/call', params: { name: 'obsidian_read_note', arguments: { noteNameOrPath: '../my-cool-app/package.json' } } },
       { jsonrpc: '2.0', id: 9, method: 'ping', params: {} },
       { jsonrpc: '2.0', id: 10, method: 'tools/call', params: { name: 'obsidian_learn', arguments: { habit: 'x'.repeat(2000) } } },
+      { jsonrpc: '2.0', id: 11, method: 'tools/call', params: { name: 'obsidian_workspace_scope', arguments: { action: 'inspect', workspacePath: fakeWs } } },
     ];
     for (const r of reqs) child.stdin.write(JSON.stringify(r) + '\n');
     setTimeout(() => { child.kill(); reject(new Error('MCP timeout')); }, 6000);
   });
 
   const tools = mcpResponses[2].result.tools;
-  assert.strictEqual(tools.length, 16);
-  assert.strictEqual(new Set(tools.map((t) => t.name)).size, 16);
+  assert.strictEqual(tools.length, 17);
+  assert.strictEqual(new Set(tools.map((t) => t.name)).size, 17);
   assert.ok(mcpResponses[3].result.content[0].text.includes('my-cool-app'));
   assert.ok(!mcpResponses[4].result.isError && mcpResponses[4].result.content[0].text.includes('PRAGMA journal_mode=WAL'));
   assert.ok(mcpResponses[5].result.content[0].text.includes('Sin notas'));
@@ -272,6 +520,9 @@ async function main() {
   assert.strictEqual(mcpResponses[8].result.isError, true, 'obsidian_read_note must block path traversal outside vault');
   assert.deepStrictEqual(mcpResponses[9].result, {}, 'MCP ping must return empty object');
   assert.strictEqual(mcpResponses[10].result.isError, true, 'obsidian_learn must enforce Hermes USER.md 1500-char quota');
+  const scopeInspect = JSON.parse(mcpResponses[11].result.content[0].text);
+  assert.strictEqual(scopeInspect.route.matched, true);
+  assert.ok(scopeInspect.route.mandatorySkills.includes('noisy-erp'));
 
   console.log(JSON.stringify({
     status: 'PASS',

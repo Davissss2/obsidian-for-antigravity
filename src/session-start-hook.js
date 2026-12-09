@@ -4,13 +4,13 @@
  * Compatible with Antigravity App (2.0), Antigravity IDE, and Antigravity CLI.
  *
  * Reads hook payload from stdin ({ workspacePaths, cwd, ... }) and injects ONE
- * ultra-compact project-scoped context snapshot (<175 tokens) at session start.
+ * compact project-scoped context snapshot (stack, last session, mandatory rules,
+ * antipatterns, recent project memories, skills, and workspace-router directives).
  * Always fails open returning {} so it never blocks conversation startup.
  */
 
-const fs = require('fs');
 const path = require('path');
-const os = require('os');
+const fastCtx = require('./project-context-fast');
 
 function emit(obj) {
   process.stdout.write(JSON.stringify(obj) + '\n');
@@ -47,25 +47,6 @@ function readStdin(timeoutMs = 700) {
   });
 }
 
-function resolveVaultFast() {
-  if (process.env.OBSIDIAN_VAULT_PATH && fs.existsSync(process.env.OBSIDIAN_VAULT_PATH)) {
-    return process.env.OBSIDIAN_VAULT_PATH;
-  }
-  const bridgePath = path.join(os.homedir(), '.gemini', 'config', 'antigravity-obsidian.json');
-  if (fs.existsSync(bridgePath)) {
-    try {
-      const cfg = JSON.parse(fs.readFileSync(bridgePath, 'utf8'));
-      if (cfg.vaultPath && fs.existsSync(cfg.vaultPath)) return cfg.vaultPath;
-    } catch (e) {}
-  }
-  try {
-    const { getActiveOrConfiguredVault } = require('./vault-detector');
-    const v = getActiveOrConfiguredVault();
-    if (v && v.path && fs.existsSync(v.path)) return v.path;
-  } catch (e) {}
-  return null;
-}
-
 async function main() {
   try {
     const raw = await readStdin();
@@ -74,12 +55,6 @@ async function main() {
       try {
         payload = JSON.parse(raw.trim());
       } catch (e) {}
-    }
-
-    const vaultPath = resolveVaultFast();
-    if (!vaultPath) {
-      emit({});
-      return;
     }
 
     const wsCandidates = Array.isArray(payload.workspacePaths) ? payload.workspacePaths : [];
@@ -92,42 +67,84 @@ async function main() {
       return;
     }
 
-    // Load ultra-lightweight snapshot helper (<5KB) instead of 200KB sync-engine monolith
-    let snapshotFn = null;
+    // Fast workspace routing check (<1ms): mandatory skills, readAllSkills, hook hints, and opt-out
+    let route = null;
+    let requiredFiles = [];
     try {
-      const fastCtx = require('./project-context-fast');
-      if (typeof fastCtx.getProjectContextSnapshotFast === 'function') {
-        snapshotFn = fastCtx.getProjectContextSnapshotFast;
+      const workspaceRouter = require('./workspace-router');
+      if (typeof workspaceRouter.resolveWorkspaceRoute === 'function') {
+        route = workspaceRouter.resolveWorkspaceRoute(workspacePath);
+        if (route && route.matched && typeof workspaceRouter.resolveRequiredSkillFiles === 'function') {
+          requiredFiles = workspaceRouter.resolveRequiredSkillFiles(workspacePath, route);
+        }
       }
     } catch (e) {}
 
-    if (!snapshotFn) {
-      const syncEngine = require('./sync-engine');
-      if (typeof syncEngine.getProjectContextSnapshot === 'function') {
-        snapshotFn = syncEngine.getProjectContextSnapshot;
+    const skipObsidianCtx = !!(route && route.matched && route.obsidianContext === false);
+    const routeLines = [];
+    if (route && route.matched) {
+      if (requiredFiles.length > 0) {
+        const prefix = route.enforceSkillRead
+          ? 'Skills obligatorias (bloqueo antes de editar, leer con read_file): '
+          : 'Skills obligatorias (leer antes de actuar): ';
+        const formatted = (route.readAllSkills || route.enforceSkillRead)
+          ? requiredFiles.slice(0, 6).map((s) => (s.path ? `${s.name} (${s.path})` : s.name)).join(', ')
+          : requiredFiles.slice(0, 6).map((s) => s.name).join(', ');
+        routeLines.push(prefix + formatted);
+      }
+      if (Array.isArray(route.hookHints) && route.hookHints.length > 0) {
+        routeLines.push(`Hook proyecto: ${route.hookHints.join(' | ').slice(0, 200)}`);
       }
     }
 
-    if (!snapshotFn) {
+    const vaultPath = skipObsidianCtx ? null : fastCtx.resolveVaultFast();
+    const routeBlock = routeLines.join('\n');
+    const maxTotalChars = 1400;
+    // Reserve full space for routeBlock so mandatory skills & hookHint are never clipped
+    const snapBudget = routeBlock ? Math.max(420, maxTotalChars - routeBlock.length - 2) : maxTotalChars;
+
+    let snapshotText = '';
+    if (vaultPath && !skipObsidianCtx) {
+      const snapshot = fastCtx.getProjectContextSnapshotFast(vaultPath, {
+        workspacePath,
+        maxChars: snapBudget,
+      });
+      if (snapshot && snapshot.text && snapshot.hasProjectData) {
+        snapshotText = snapshot.text;
+      }
+    }
+
+    const parts = [];
+    if (snapshotText) {
+      parts.push(snapshotText);
+    } else if (routeBlock) {
+      parts.push(`[Workspace Scope: ${path.basename(path.resolve(workspacePath))}]`);
+    }
+    if (routeBlock) parts.push(routeBlock);
+
+    if (parts.length === 0) {
       emit({});
       return;
     }
 
-    const snapshot = snapshotFn(vaultPath, {
-      workspacePath,
-      maxChars: 680,
-    });
-
-    if (!snapshot || !snapshot.text || !snapshot.hasProjectData) {
-      emit({});
-      return;
+    let finalText = parts.join('\n');
+    if (finalText.length > maxTotalChars) {
+      if (routeBlock && routeBlock.length < maxTotalChars - 60) {
+        const allowedSnap = maxTotalChars - routeBlock.length - 5;
+        const head = (snapshotText || `[Workspace Scope: ${path.basename(path.resolve(workspacePath))}]`)
+          .slice(0, Math.max(40, allowedSnap))
+          .trimEnd() + '...';
+        finalText = `${head}\n${routeBlock}`;
+      } else {
+        finalText = finalText.slice(0, maxTotalChars - 3).trimEnd() + '...';
+      }
     }
 
     emit({
       injectSteps: [
         {
           systemMessage: {
-            systemMessage: snapshot.text,
+            systemMessage: finalText,
           },
         },
       ],

@@ -28,7 +28,11 @@ const filesToCopy = [
   ['obsidian-runner.js', 'obsidian.js'],
   ['mcp-server.js', 'mcp-server.js'],
   ['session-start-hook.js', 'session-start-hook.js'],
+  ['intent-trigger-hook.js', 'intent-trigger-hook.js'],
+  ['skill-gate-hook.js', 'skill-gate-hook.js'],
+  ['stop-checkpoint-hook.js', 'stop-checkpoint-hook.js'],
   ['project-context-fast.js', 'project-context-fast.js'],
+  ['workspace-router.js', 'workspace-router.js'],
   ['sync-engine.js', 'sync-engine.js'],
   ['skill-installer.js', 'skill-installer.js'],
   ['vault-detector.js', 'vault-detector.js'],
@@ -45,7 +49,7 @@ fs.copyFileSync(path.join(repoRoot, 'install-plugin.js'), path.join(bundleDir, '
 fs.writeFileSync(path.join(bundleDir, 'plugin.json'), JSON.stringify({
   name: 'antigravity-obsidian',
   version,
-  description: 'Obsidian Second Brain, Hermes Bounded Memory, SessionStart Project Context Hook & Compact 16-Tool MCP Server for Antigravity App (2.0), IDE & CLI.',
+  description: 'Obsidian Second Brain, Hermes Bounded Memory, Scoped Skill/MCP/Hook Router & Compact 17-Tool MCP Server for Antigravity App (2.0), IDE & CLI.',
   author: pkg.author,
   repository: pkg.repository && pkg.repository.url ? pkg.repository.url : 'https://github.com/Davissss2/obsidian-for-antigravity',
   homepage: pkg.homepage,
@@ -68,6 +72,38 @@ fs.writeFileSync(path.join(bundleDir, 'hooks.json'), JSON.stringify({
         type: 'command',
         command: 'node ./scripts/session-start-hook.js',
         timeout: 5,
+      },
+    ],
+  },
+  'obsidian-intent-triggers': {
+    PreInvocation: [
+      {
+        type: 'command',
+        command: 'node ./scripts/intent-trigger-hook.js',
+        timeout: 3,
+      },
+    ],
+  },
+  'obsidian-skill-gate': {
+    PreToolUse: [
+      {
+        matcher: 'edit_file|write_file|replace_file_content|multi_replace_file_content|mcp_agy-fast_fast_apply_edits',
+        hooks: [
+          {
+            type: 'command',
+            command: 'node ./scripts/skill-gate-hook.js',
+            timeout: 3,
+          },
+        ],
+      },
+    ],
+  },
+  'obsidian-stop-checkpoint': {
+    Stop: [
+      {
+        type: 'command',
+        command: 'node ./scripts/stop-checkpoint-hook.js',
+        timeout: 4,
       },
     ],
   },

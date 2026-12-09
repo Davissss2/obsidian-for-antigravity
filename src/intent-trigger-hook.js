@@ -1,0 +1,164 @@
+#!/usr/bin/env node
+/**
+ * Antigravity PreInvocation Lifecycle Hook — Dynamic Intent Skill Triggers & Automatic Memory Recall
+ *
+ * Inspects lastUserInput once per user turn (invocationNum === 0) against:
+ *   1) Workspace/global intent triggers defined in ~/.gemini/config/workspace-routes.json
+ *   2) Vault context-manifest.json memories via ultra-fast BM25-like recall
+ *
+ * Token hygiene:
+ * - Immediate {} (<1ms, 0 tokens) on follow-up tool-loop calls (invocationNum > 0).
+ * - Immediate {} (0 tokens) when neither triggers nor high-confidence memories match.
+ * - Deduplicates triggers and recalled memories per conversationId.
+ * - Always fails open returning {}.
+ */
+
+const workspaceRouter = require('./workspace-router');
+const fastCtx = require('./project-context-fast');
+
+function emit(obj) {
+  process.stdout.write(JSON.stringify(obj) + '\n');
+}
+
+function readStdin(timeoutMs = 500) {
+  return new Promise((resolve) => {
+    let data = '';
+    let done = false;
+    const finish = () => {
+      if (done) return;
+      done = true;
+      resolve(data);
+    };
+    const timer = setTimeout(finish, timeoutMs);
+    process.stdin.setEncoding('utf8');
+    process.stdin.on('data', (chunk) => { data += chunk; });
+    process.stdin.on('end', () => { clearTimeout(timer); finish(); });
+    process.stdin.on('error', () => { clearTimeout(timer); finish(); });
+    try {
+      if (process.stdin.isTTY) { clearTimeout(timer); finish(); }
+    } catch (e) {}
+  });
+}
+
+async function main() {
+  try {
+    const raw = await readStdin();
+    if (!raw || !raw.trim()) { emit({}); return; }
+    const payload = JSON.parse(raw.trim());
+
+    // Per Antigravity PreInvocation spec: fires before every model call in a tool loop.
+    // Gate turn-level triggers & memory recall strictly on invocationNum === 0.
+    if (typeof payload.invocationNum === 'number' && payload.invocationNum > 0) {
+      emit({});
+      return;
+    }
+
+    const prompt = typeof payload.lastUserInput === 'string' ? payload.lastUserInput.trim() : '';
+    if (!prompt) { emit({}); return; }
+
+    const convId = payload.conversationId || 'default';
+    const promptHash = workspaceRouter.simpleHash(prompt);
+    const state = workspaceRouter.loadHookState(convId);
+
+    // Same user turn (fallback dedupe if host omits invocationNum): skip immediately
+    if (state.lastPromptHash === promptHash) {
+      emit({});
+      return;
+    }
+
+    const wsCandidates = Array.isArray(payload.workspacePaths) ? payload.workspacePaths : [];
+    const workspacePath = (wsCandidates[0] && typeof wsCandidates[0] === 'string')
+      ? wsCandidates[0]
+      : (typeof payload.cwd === 'string' ? payload.cwd : '');
+
+    state.lastPromptHash = promptHash;
+
+    // 1. Dynamic intent skill triggers
+    const hits = workspaceRouter.matchIntentTriggers(prompt, workspacePath);
+    const freshHits = hits.filter((h) => h.repeatPerTurn || !state.firedTriggers.includes(h.id));
+
+    const lines = [];
+    if (freshHits.length > 0) {
+      const ids = [];
+      const skillRefs = [];
+      const seenSkills = new Set();
+      const hints = [];
+
+      for (const h of freshHits) {
+        ids.push(h.id);
+        if (!h.repeatPerTurn) state.firedTriggers.push(h.id);
+        for (const s of h.skills) {
+          if (seenSkills.has(s.name)) continue;
+          seenSkills.add(s.name);
+          skillRefs.push(s.path ? `${s.name} (${s.path})` : s.name);
+        }
+        if (h.ruleHint) hints.push(h.ruleHint);
+      }
+
+      const tParts = [`[Skill Trigger: ${ids.join(', ')}]`];
+      if (skillRefs.length > 0) {
+        tParts.push(`Lee y aplica antes de responder: ${skillRefs.slice(0, 4).join(', ')}`);
+      }
+      if (hints.length > 0) {
+        tParts.push(`Regla: ${hints.join(' | ').slice(0, 160)}`);
+      }
+      lines.push(tParts.join(' '));
+    }
+
+    // 2. Automatic BM25-like memory recall from Obsidian vault (respects obsidianContext: false)
+    let route = null;
+    try {
+      route = workspacePath ? workspaceRouter.resolveWorkspaceRoute(workspacePath) : null;
+    } catch (e) {}
+    const skipObsidianCtx = !!(route && route.matched && route.obsidianContext === false);
+
+    if (!skipObsidianCtx && prompt.length >= 10) {
+      const vaultPath = fastCtx.resolveVaultFast();
+      if (vaultPath) {
+        const projInfo = fastCtx.resolveProjectForWorkspace(vaultPath, { workspacePath });
+        const recalled = fastCtx.recallMemoriesFast(vaultPath, prompt, {
+          project: projInfo.projectName,
+          aliases: projInfo.aliases,
+          limit: 2,
+          excludeTitles: state.recalledMemories || [],
+        });
+        if (recalled.length > 0) {
+          if (!Array.isArray(state.recalledMemories)) state.recalledMemories = [];
+          const memItems = [];
+          for (const m of recalled) {
+            state.recalledMemories.push(m.title);
+            const sum = m.summary ? `: ${m.summary.slice(0, 110)}` : '';
+            memItems.push(`[[${m.title}]]${sum}`);
+          }
+          lines.push(`[Obsidian Memory Recall] ${memItems.join(' | ')} (usa obsidian_peek para detalle)`);
+        }
+      }
+    }
+
+    workspaceRouter.saveHookState(convId, state);
+
+    if (lines.length === 0) {
+      emit({});
+      return;
+    }
+
+    let msg = lines.join('\n');
+    if (msg.length > 760) {
+      msg = msg.slice(0, 757).trimEnd() + '...';
+    }
+
+    emit({
+      injectSteps: [
+        {
+          systemMessage: {
+            systemMessage: msg,
+          },
+        },
+      ],
+    });
+  } catch (e) {
+    emit({});
+  }
+}
+
+main();

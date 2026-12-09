@@ -654,6 +654,75 @@ async function main() {
       break;
     }
 
+    case 'scope': {
+      const workspaceRouter = require('./workspace-router');
+      const sub = (args[0] || 'audit').toLowerCase();
+      const params = parseNamedArgs(args.slice(1));
+      const csv = (v) => (v ? String(v).split(',').map((s) => s.trim()).filter(Boolean) : undefined);
+      if (sub === 'audit') {
+        console.log(JSON.stringify(workspaceRouter.auditGlobalScope(), null, 2));
+      } else if (sub === 'routes') {
+        console.log(JSON.stringify(workspaceRouter.loadRoutesConfig(), null, 2));
+      } else if (sub === 'inspect') {
+        console.log(JSON.stringify(workspaceRouter.inspectWorkspace(params.workspace || params.path || process.cwd()), null, 2));
+      } else if (sub === 'configure') {
+        console.log(JSON.stringify(workspaceRouter.configureWorkspaceRoute({
+          id: params.id,
+          workspacePath: params.workspace || params.path || process.cwd(),
+          match: csv(params.match),
+          skills: csv(params.skills),
+          mandatorySkills: csv(params.mandatory || params['mandatory-skills']),
+          readAllSkills: params['read-all-skills'] !== undefined ? params['read-all-skills'] !== 'false' : undefined,
+          enforceSkillRead: params['enforce-skill-read'] !== undefined ? params['enforce-skill-read'] !== 'false' : undefined,
+          plugins: csv(params.plugins),
+          projectRules: params.rules ? String(params.rules).split('||').map((s) => s.trim()).filter(Boolean) : undefined,
+          hookHint: params.hint || params['hook-hint'],
+          obsidianContext: params['obsidian-context'] !== undefined ? params['obsidian-context'] !== 'false' : undefined,
+          gitExclude: params['git-exclude'] === 'true' || params['git-exclude'] === true,
+        }), null, 2));
+      } else if (sub === 'pool-move') {
+        const name = params.name || args[1];
+        const kind = (params.kind || 'skill').toLowerCase();
+        const res = kind === 'mcp'
+          ? workspaceRouter.moveMcpToPool(name, { overwrite: !!params.overwrite })
+          : workspaceRouter.moveSkillToPool(name, { overwrite: !!params.overwrite });
+        console.log(JSON.stringify(res, null, 2));
+      } else if (sub === 'pool-import') {
+        const src = params.source || params.path || args[1];
+        console.log(JSON.stringify(workspaceRouter.importSkillToPool(src, { name: params.name, overwrite: !!params.overwrite }), null, 2));
+      } else if (sub === 'pool-restore') {
+        const name = params.name || args[1];
+        console.log(JSON.stringify(workspaceRouter.restoreSkillFromPool(name, { target: params.target, overwrite: !!params.overwrite }), null, 2));
+      } else if (sub === 'trigger-set') {
+        console.log(JSON.stringify(workspaceRouter.setIntentTrigger({
+          id: params.id || args[1],
+          keywords: csv(params.keywords),
+          regex: params.regex,
+          skills: csv(params.skills),
+          ruleHint: params.hint || params['rule-hint'],
+          match: csv(params.match),
+          workspacePath: params.workspace,
+          repeatPerTurn: params.repeat === 'true' || params.repeat === true,
+        }), null, 2));
+      } else if (sub === 'trigger-rm') {
+        console.log(JSON.stringify(workspaceRouter.removeIntentTrigger(params.id || args[1]), null, 2));
+      } else if (sub === 'triggers') {
+        console.log(JSON.stringify({ triggers: workspaceRouter.loadRoutesConfig().triggers || [] }, null, 2));
+      } else if (sub === 'recommend') {
+        console.log(JSON.stringify(workspaceRouter.recommendWorkspaceScope(params.workspace || params.path || process.cwd()), null, 2));
+      } else if (sub === 'remove') {
+        console.log(JSON.stringify(workspaceRouter.removeWorkspaceRoute({
+          id: params.id,
+          workspacePath: params.workspace || params.path,
+          cleanMaterialized: !!params.clean,
+        }), null, 2));
+      } else {
+        console.error(`Accion scope desconocida: ${sub}`);
+        process.exitCode = 1;
+      }
+      break;
+    }
+
     default:
       console.log(`
 Uso de Antigravity Obsidian CLI (Hermes Closed Loop, Zero Emojis, Bajo Contexto):

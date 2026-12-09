@@ -1498,12 +1498,24 @@ function recordUserLearning(vaultPath, learningText, options = {}) {
     const projDir = path.join(vaultPath, '02_Proyectos');
     if (!fs.existsSync(projDir)) fs.mkdirSync(projDir, { recursive: true });
 
-    let projFile = path.join(projDir, `${sanitizeFilename(project)}.md`);
+    const safeProj = sanitizeFilename(project);
+    let projFile = path.join(projDir, safeProj, 'ARCHITECTURE.md');
     if (!fs.existsSync(projFile)) {
-      for (const f of fs.readdirSync(projDir)) {
-        if (f.toLowerCase() === `${project.toLowerCase()}.md`) {
-          projFile = path.join(projDir, f);
-          break;
+      const legacyFile = path.join(projDir, `${safeProj}.md`);
+      if (fs.existsSync(legacyFile)) {
+        projFile = legacyFile;
+      } else {
+        for (const ent of fs.readdirSync(projDir, { withFileTypes: true })) {
+          const clean = ent.name.replace(/\.md$/, '');
+          if (clean.toLowerCase() === project.toLowerCase()) {
+            const cand = ent.isDirectory()
+              ? path.join(projDir, ent.name, 'ARCHITECTURE.md')
+              : path.join(projDir, ent.name);
+            if (fs.existsSync(cand)) {
+              projFile = cand;
+              break;
+            }
+          }
         }
       }
     }
@@ -1898,10 +1910,10 @@ function syncKnowledgeToVault(vaultPath) {
               if (fs.statSync(afPath).isFile() && (af.endsWith('.md') || af.endsWith('.txt'))) {
                 let artContent = fs.readFileSync(afPath, 'utf8');
                 // Strip nested frontmatter if already present
-                artContent = artContent.replace(/^---[\\s\\S]*?---\\r?\\n/, '').trim();
+                artContent = artContent.replace(/^---[\s\S]*?---\r?\n/, '').trim();
                 // Strip duplicate graph connections
-                artContent = artContent.replace(/---[\\s\\S]*\\*Conexiones del Grafo:\\*[\\s\\S]*$/, '').trim();
-                artifactsMd += `\\n### Documento: ${af}\\n\\n${artContent}\\n`;
+                artContent = artContent.replace(/---[\s\S]*\*Conexiones del Grafo:\*[\s\S]*$/, '').trim();
+                artifactsMd += `\n### Documento: ${af}\n\n${artContent}\n`;
               }
             }
           }
@@ -1945,11 +1957,11 @@ ${artifactsMd || '*No se registraron artefactos adicionales.*'}
     const memFiles = fs.readdirSync(memoriaFolder).filter(f => f.endsWith('.md') && !f.startsWith('00'));
     for (const f of memFiles) {
       const fullPath = path.join(memoriaFolder, f);
-      const title = f.replace(/\\.md$/, '');
+      const title = f.replace(/\.md$/, '');
       if (!syncedMemories.some(m => m.title === title)) {
         try {
           const content = fs.readFileSync(fullPath, 'utf8');
-          const sumMatch = content.match(/>\\s*\\[!(?:NOTE|ABSTRACT|INFO)\\][^\\r\\n]*\\r?\\n>\\s*([^\\r\\n]+)/i);
+          const sumMatch = content.match(/>\s*\[!(?:NOTE|ABSTRACT|INFO)\][^\r\n]*\r?\n>\s*([^\r\n]+)/i);
           const summary = sumMatch ? sumMatch[1].trim() : 'Sin resumen';
           syncedMemories.push({ title, path: fullPath, summary });
         } catch (e) {}
@@ -1977,10 +1989,11 @@ Total de memorias y bases de conocimiento registradas: **${syncedMemories.length
 `;
 
   for (const m of syncedMemories) {
-    indexMd += `| **${m.title}** | ${m.summary.slice(0, 120)}... | [[${sanitizeFilename(m.title)}]] |\\n`;
+    const cleanSum = String(m.summary || 'Sin resumen').replace(/\|/g, '/').replace(/\r?\n/g, ' ').slice(0, 120);
+    indexMd += `| **${m.title}** | ${cleanSum} | [[${sanitizeFilename(m.title)}]] |\n`;
   }
 
-  indexMd += `\\n---\\n*Volver al:* [[00 Antigravity Hub]]\\n`;
+  indexMd += `\n---\n*Volver al:* [[00 Antigravity Hub]]\n`;
   fs.writeFileSync(indexFile, indexMd, 'utf8');
 
   return syncedMemories;
@@ -4651,10 +4664,18 @@ function listProjectAntipatterns(vaultPath, projectName) {
       const match = content.match(/##\s*Anti-?Patrones y Trampas Prohibidas[^\r\n]*\r?\n([\s\S]*?)(?:---|\n##|$)/i);
       if (!match) continue;
       for (const l of match[1].split(/\r?\n/)) {
-        if (!l.trim().startsWith('-')) continue;
-        const clean = l.replace(/^-\s*(\*\*[^*]+\*\*:?)?/, '').trim();
-        if (clean && !seen.has(clean)) {
-          seen.add(clean);
+        const trimmed = l.trim();
+        if (!trimmed || trimmed.startsWith('<!--')) continue;
+        if (!/^(?:[-*]|\d+\.)\s+/.test(trimmed)) continue;
+        const clean = trimmed
+          .replace(/^(?:[-*]|\d+\.)\s+/, '')
+          .replace(/^`\[\d{4}-\d{2}-\d{2}\]`\s*/, '')
+          .replace(/\*\*/g, '')
+          .replace(/^PROHIBIDO:\s*PROHIBIDO:?\s*/i, 'PROHIBIDO: ')
+          .replace(/:{2,}/g, ':')
+          .trim();
+        if (clean && !seen.has(clean.toLowerCase())) {
+          seen.add(clean.toLowerCase());
           out.push(clean);
         }
       }
@@ -4668,7 +4689,13 @@ function listProjectAntipatterns(vaultPath, projectName) {
  * and obsidian_project_context MCP tool. Zero unrelated projects injected.
  */
 function getProjectContextSnapshot(vaultPath, options = {}) {
-  const maxChars = typeof options.maxChars === 'number' && options.maxChars > 0 ? options.maxChars : 680;
+  try {
+    const fastCtx = require('./project-context-fast');
+    if (typeof fastCtx.getProjectContextSnapshotFast === 'function') {
+      return fastCtx.getProjectContextSnapshotFast(vaultPath, options);
+    }
+  } catch (e) {}
+  const maxChars = typeof options.maxChars === 'number' && options.maxChars > 0 ? options.maxChars : 1400;
   const wsRoot = options.workspacePath ? resolveWorkspaceRoot(options.workspacePath) : null;
   let projectName = (options.project || '').trim();
 

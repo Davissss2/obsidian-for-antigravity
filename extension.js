@@ -7,6 +7,7 @@ const { spawn } = require('child_process');
 const { detectVaults, getActiveOrConfiguredVault, ensureOrCreateDefaultVault, isObsidianAppInstalled } = require('./src/vault-detector');
 const syncEngine = require('./src/sync-engine');
 const { installSkillAndRules, refreshBrainRule } = require('./src/skill-installer');
+const workspaceRouter = require('./src/workspace-router');
 
 let statusBarItem;
 let currentWebviewView = null;
@@ -470,6 +471,84 @@ class ObsidianPanelProvider {
           break;
         }
 
+        case 'scopeToggleFlag': {
+          const wsFolder = vscode.workspace.workspaceFolders && vscode.workspace.workspaceFolders[0]
+            ? vscode.workspace.workspaceFolders[0].uri.fsPath : null;
+          if (!wsFolder) {
+            vscode.window.showWarningMessage('Abre una carpeta de proyecto para configurar su scope.');
+            break;
+          }
+          const flag = message.flag === 'enforceSkillRead' ? 'enforceSkillRead' : 'readAllSkills';
+          try {
+            workspaceRouter.configureWorkspaceRoute({
+              workspacePath: wsFolder,
+              [flag]: !!message.value,
+            });
+            vscode.window.showInformationMessage(`Scope actualizado (${flag}=${!!message.value}) en ${path.basename(wsFolder)}.`);
+            updateView();
+          } catch (err) {
+            vscode.window.showErrorMessage(`Error configurando scope: ${err.message}`);
+          }
+          break;
+        }
+
+        case 'scopeRecommendApply': {
+          const wsFolder = vscode.workspace.workspaceFolders && vscode.workspace.workspaceFolders[0]
+            ? vscode.workspace.workspaceFolders[0].uri.fsPath : null;
+          if (!wsFolder) {
+            vscode.window.showWarningMessage('Abre una carpeta de proyecto para auto-recomendar skills.');
+            break;
+          }
+          try {
+            const rec = workspaceRouter.recommendWorkspaceScope(wsFolder);
+            const cur = workspaceRouter.resolveWorkspaceRoute(wsFolder);
+            const mergedSkills = [...new Set([...(cur.skills || []), ...rec.recommendedSkills.map((s) => s.name)])];
+            const mergedPlugins = [...new Set([...(cur.plugins || []), ...rec.recommendedPlugins.map((p) => p.name)])];
+            if (mergedSkills.length === 0 && mergedPlugins.length === 0) {
+              vscode.window.showInformationMessage('No se detectaron skills/MCPs adicionales en el pool para este stack.');
+            } else {
+              workspaceRouter.configureWorkspaceRoute({
+                workspacePath: wsFolder,
+                skills: mergedSkills,
+                plugins: mergedPlugins,
+              });
+              vscode.window.showInformationMessage(`Montadas ${mergedSkills.length} skills y ${mergedPlugins.length} MCPs del pool en ${path.basename(wsFolder)}.`);
+            }
+            updateView();
+          } catch (err) {
+            vscode.window.showErrorMessage(`Error recomendando scope: ${err.message}`);
+          }
+          break;
+        }
+
+        case 'scopeToggleTrigger': {
+          if (!message.id) break;
+          try {
+            const cfg = workspaceRouter.loadRoutesConfig();
+            const trig = (cfg.triggers || []).find((t) => t && t.id === message.id);
+            if (trig) {
+              trig.enabled = !!message.enabled;
+              workspaceRouter.saveRoutesConfig(cfg);
+              updateView();
+            }
+          } catch (err) {
+            vscode.window.showErrorMessage(`Error actualizando trigger: ${err.message}`);
+          }
+          break;
+        }
+
+        case 'scopeMoveSkillToPool': {
+          if (!message.name) break;
+          try {
+            const res = workspaceRouter.moveSkillToPool(message.name, { overwrite: false });
+            vscode.window.showInformationMessage(`Skill "${res.skill}" movida al pool cero-tokens.`);
+            updateView();
+          } catch (err) {
+            vscode.window.showErrorMessage(`Error moviendo skill al pool: ${err.message}`);
+          }
+          break;
+        }
+
         case 'openExternal': {
           if (message.url && /^https?:\/\//i.test(String(message.url))) {
             vscode.env.openExternal(vscode.Uri.parse(message.url));
@@ -571,6 +650,17 @@ class ObsidianPanelProvider {
           });
       }
     }
+
+    const activeWsFolder = vscode.workspace.workspaceFolders && vscode.workspace.workspaceFolders[0]
+      ? vscode.workspace.workspaceFolders[0].uri.fsPath : null;
+    let scopeAudit = { globalSkillCount: 0, globalSkillTokensEst: 0, globalSkills: [], poolSkillCount: 0, poolPluginCount: 0, routeCount: 0, triggerCount: 0 };
+    let scopeRoute = { matched: false, readAllSkills: false, enforceSkillRead: false, skills: [], mandatorySkills: [], plugins: [] };
+    let scopeTriggers = [];
+    try {
+      scopeAudit = workspaceRouter.auditGlobalScope();
+      if (activeWsFolder) scopeRoute = workspaceRouter.resolveWorkspaceRoute(activeWsFolder);
+      scopeTriggers = workspaceRouter.loadRoutesConfig().triggers || [];
+    } catch (e) {}
 
     const isConnected = !!(vault && vault.exists);
     const vaultName = isConnected ? vault.name : 'Offline';
@@ -935,6 +1025,56 @@ class ObsidianPanelProvider {
 
   <!-- TAB 3: SKILLS -->
   <div class="tab-pane" id="pane-skills">
+    <div class="card" style="margin-bottom:10px;padding:10px;">
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;">
+        <strong style="font-size:12px;">Scope, Pool y Triggers (0 Tokens)</strong>
+        <span class="tag-badge">${escapeHtml(String(scopeAudit.globalSkillCount))} glob (~${escapeHtml(String(scopeAudit.globalSkillTokensEst))} tok) | ${escapeHtml(String(scopeAudit.poolSkillCount))} pool</span>
+      </div>
+      ${activeWsFolder ? `
+        <div style="font-size:11px;color:var(--text-muted);margin-bottom:6px;">
+          Proyecto: <strong>${escapeHtml(path.basename(activeWsFolder))}</strong> | Pool montado: ${escapeHtml(String((scopeRoute.skills || []).length))} skills, ${escapeHtml(String((scopeRoute.plugins || []).length))} MCPs
+        </div>
+        <div style="display:flex;flex-wrap:wrap;gap:10px;font-size:11px;margin-bottom:8px;">
+          <label style="display:flex;align-items:center;gap:4px;cursor:pointer;">
+            <input type="checkbox" class="scope-flag-toggle" data-flag="readAllSkills" ${scopeRoute.readAllSkills ? 'checked' : ''}>
+            <span>Leer todas las skills</span>
+          </label>
+          <label style="display:flex;align-items:center;gap:4px;cursor:pointer;">
+            <input type="checkbox" class="scope-flag-toggle" data-flag="enforceSkillRead" ${scopeRoute.enforceSkillRead ? 'checked' : ''}>
+            <span>Cerrojo PreToolUse</span>
+          </label>
+        </div>
+        <button class="btn-action btn-outline" id="btn-scope-recommend" style="width:100%;margin-bottom:8px;font-size:11px;">
+          Auto-recomendar y montar skills del pool
+        </button>
+      ` : ''}
+      ${scopeTriggers.length > 0 ? `
+        <div style="font-size:11px;color:var(--text-muted);margin-bottom:4px;">Triggers PreInvocation (${escapeHtml(String(scopeTriggers.length))}):</div>
+        <div style="display:flex;flex-direction:column;gap:4px;margin-bottom:6px;">
+          ${scopeTriggers.map(t => `
+            <div style="display:flex;justify-content:space-between;align-items:center;font-size:11px;padding:3px 6px;border-radius:4px;background:rgba(255,255,255,0.03);">
+              <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:72%;" title="${escapeHtml((t.keywords || []).join(', '))}">
+                <strong>${escapeHtml(t.id)}</strong> -> ${escapeHtml((t.skills || []).join(', '))}
+              </span>
+              <button class="btn-open-link btn-toggle-trigger" data-id="${escapeHtml(t.id)}" data-enabled="${t.enabled === false ? 'true' : 'false'}" style="font-size:10px;">
+                ${t.enabled === false ? 'OFF' : 'ON'}
+              </button>
+            </div>
+          `).join('')}
+        </div>
+      ` : ''}
+      ${(scopeAudit.globalSkills || []).filter(s => !s.name.startsWith('caveman') && s.name !== 'cavecrew').length > 0 ? `
+        <div style="font-size:11px;color:var(--text-muted);margin-bottom:4px;">Skills globales movibles al pool:</div>
+        <div style="display:flex;flex-wrap:wrap;gap:4px;">
+          ${(scopeAudit.globalSkills || []).filter(s => !s.name.startsWith('caveman') && s.name !== 'cavecrew').slice(0, 8).map(s => `
+            <button class="btn-open-link btn-move-to-pool" data-name="${escapeHtml(s.name)}" style="font-size:10px;" title="Mover a ~/.gemini/skill-pool (0 tokens globales)">
+              ${escapeHtml(s.name)} (~${escapeHtml(String(s.tokensEst))}t) -> Pool
+            </button>
+          `).join('')}
+        </div>
+      ` : ''}
+    </div>
+
     <div class="search-wrapper">
       <span class="search-icon-pos">${SVGS.search}</span>
       <input type="text" class="search-input" id="search-skills" data-i18n-ph="search_skills" placeholder="Filtrar skills...">
