@@ -2714,6 +2714,81 @@ function saveSkill(vaultPath, skillData) {
 // Unified Project Registry & Autonomous Workspace Detection
 // -------------------------------------------------------------
 
+function detectDirStackSignals(dirPath) {
+  const frameworks = [];
+  const languages = [];
+  const dependencies = [];
+  let name = '';
+  let version = '';
+  let description = '';
+
+  const pkgPath = path.join(dirPath, 'package.json');
+  if (fs.existsSync(pkgPath)) {
+    try {
+      const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf8'));
+      if (pkg.name) name = pkg.name;
+      if (pkg.version) version = pkg.version;
+      if (pkg.description) description = pkg.description;
+
+      const deps = Object.keys(pkg.dependencies || {});
+      const devDeps = Object.keys(pkg.devDependencies || {});
+      const allDeps = new Set([...deps, ...devDeps]);
+      dependencies.push(...allDeps);
+
+      if (pkg.engines && pkg.engines.vscode) frameworks.push('VS Code Extension');
+      if (allDeps.has('@nestjs/core') || allDeps.has('nest')) frameworks.push('NestJS');
+      if (allDeps.has('next')) frameworks.push('Next.js');
+      else if (allDeps.has('react')) frameworks.push('React');
+      if (allDeps.has('vue')) frameworks.push('Vue');
+      if (allDeps.has('svelte')) frameworks.push('Svelte');
+      if (allDeps.has('express')) frameworks.push('Express');
+      if (allDeps.has('fastify')) frameworks.push('Fastify');
+      if (allDeps.has('electron')) frameworks.push('Electron');
+      if (allDeps.has('better-sqlite3') || allDeps.has('sqlite3')) frameworks.push('SQLite');
+      if (allDeps.has('prisma') || allDeps.has('@prisma/client')) frameworks.push('Prisma');
+
+      const hasTs = fs.existsSync(path.join(dirPath, 'tsconfig.json')) || allDeps.has('typescript');
+      languages.push(hasTs ? 'TypeScript' : 'JavaScript (Node.js)');
+    } catch (e) {}
+  }
+
+  const pyProject = path.join(dirPath, 'pyproject.toml');
+  const reqTxt = path.join(dirPath, 'requirements.txt');
+  if (fs.existsSync(pyProject) || fs.existsSync(reqTxt)) {
+    let content = '';
+    if (fs.existsSync(reqTxt)) { try { content += fs.readFileSync(reqTxt, 'utf8').toLowerCase(); } catch (e) {} }
+    if (fs.existsSync(pyProject)) { try { content += fs.readFileSync(pyProject, 'utf8').toLowerCase(); } catch (e) {} }
+    if (content.includes('fastapi')) frameworks.push('FastAPI');
+    else if (content.includes('django')) frameworks.push('Django');
+    else if (content.includes('flask')) frameworks.push('Flask');
+    languages.push('Python');
+  }
+
+  if (fs.existsSync(path.join(dirPath, 'Cargo.toml'))) {
+    frameworks.push('Cargo');
+    languages.push('Rust');
+  }
+
+  const composerJson = path.join(dirPath, 'composer.json');
+  if (fs.existsSync(composerJson)) {
+    try {
+      const comp = JSON.parse(fs.readFileSync(composerJson, 'utf8'));
+      if (comp.description && !description) description = comp.description;
+      const reqs = Object.keys(comp.require || {});
+      if (reqs.includes('laravel/framework')) frameworks.push('Laravel');
+      else if (reqs.includes('symfony/framework-bundle')) frameworks.push('Symfony');
+      else frameworks.push('Composer');
+    } catch (e) {}
+    languages.push('PHP');
+  }
+
+  if (fs.existsSync(path.join(dirPath, 'go.mod'))) {
+    languages.push('Go');
+  }
+
+  return { frameworks, languages, dependencies, name, version, description };
+}
+
 function detectWorkspaceStack(workspaceRoot) {
   const info = {
     name: path.basename(workspaceRoot),
@@ -2726,86 +2801,65 @@ function detectWorkspaceStack(workspaceRoot) {
 
   if (!workspaceRoot || !fs.existsSync(workspaceRoot)) return info;
 
-  // 1. Check package.json (Node.js / JS / TS)
-  const pkgPath = path.join(workspaceRoot, 'package.json');
-  if (fs.existsSync(pkgPath)) {
+  const rootSig = detectDirStackSignals(workspaceRoot);
+  if (rootSig.name) info.name = rootSig.name;
+  if (rootSig.version) info.version = rootSig.version;
+  if (rootSig.description) info.description = rootSig.description;
+
+  const fwSet = new Set(rootSig.frameworks);
+  const langSet = new Set(rootSig.languages);
+  const depSet = new Set(rootSig.dependencies);
+
+  // Monorepo / nested app fallback (inspect up to 2 levels of common app subdirs)
+  if (fwSet.size === 0 && langSet.size === 0) {
+    const skipDirs = new Set(['node_modules', '.git', '.agents', 'dist', 'build', 'out', 'coverage', '.next', 'vendor', '__pycache__']);
+    const candidateDirs = [];
     try {
-      const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf8'));
-      if (pkg.name) info.name = pkg.name;
-      if (pkg.version) info.version = pkg.version;
-      if (pkg.description) info.description = pkg.description;
-
-      const deps = Object.keys(pkg.dependencies || {});
-      const devDeps = Object.keys(pkg.devDependencies || {});
-      info.dependencies = [...deps, ...devDeps];
-
-      if (pkg.engines && pkg.engines.vscode) {
-        info.framework = 'VS Code Extension';
-      } else if (deps.includes('next') || devDeps.includes('next')) {
-        info.framework = 'Next.js';
-      } else if (deps.includes('react') || devDeps.includes('react')) {
-        info.framework = 'React';
-      } else if (deps.includes('vue') || devDeps.includes('vue')) {
-        info.framework = 'Vue';
-      } else if (deps.includes('express') || devDeps.includes('express')) {
-        info.framework = 'Express';
-      } else if (deps.includes('fastify') || devDeps.includes('fastify')) {
-        info.framework = 'Fastify';
-      } else if (deps.includes('nest') || devDeps.includes('@nestjs/core')) {
-        info.framework = 'NestJS';
-      } else if (deps.includes('electron') || devDeps.includes('electron')) {
-        info.framework = 'Electron';
+      for (const ent of fs.readdirSync(workspaceRoot, { withFileTypes: true })) {
+        if (!ent.isDirectory() || ent.name.startsWith('.') || skipDirs.has(ent.name)) continue;
+        const lvl1 = path.join(workspaceRoot, ent.name);
+        candidateDirs.push(lvl1);
+        try {
+          for (const sub of fs.readdirSync(lvl1, { withFileTypes: true })) {
+            if (!sub.isDirectory() || sub.name.startsWith('.') || skipDirs.has(sub.name)) continue;
+            if (/^(apps|packages|services|backend|frontend|api|web|server|client|src)$/i.test(sub.name) || /^(apps|packages|services|erp)$/i.test(ent.name)) {
+              const lvl2 = path.join(lvl1, sub.name);
+              candidateDirs.push(lvl2);
+              // Support 1 more hop inside <root>/erp/apps/*
+              if (/^(apps|packages)$/i.test(sub.name)) {
+                try {
+                  for (const leaf of fs.readdirSync(lvl2, { withFileTypes: true })) {
+                    if (leaf.isDirectory() && !leaf.name.startsWith('.') && !skipDirs.has(leaf.name)) {
+                      candidateDirs.push(path.join(lvl2, leaf.name));
+                    }
+                  }
+                } catch (e) {}
+              }
+            }
+          }
+        } catch (e) {}
       }
-
-      const tsConfig = path.join(workspaceRoot, 'tsconfig.json');
-      const lang = fs.existsSync(tsConfig) ? 'TypeScript' : 'JavaScript (Node.js)';
-      info.stack = info.framework ? `${info.framework} (${lang})` : lang;
     } catch (e) {}
-  }
 
-  // 2. Check Python (pyproject.toml, requirements.txt, Pipfile)
-  const pyProject = path.join(workspaceRoot, 'pyproject.toml');
-  const reqTxt = path.join(workspaceRoot, 'requirements.txt');
-  if (fs.existsSync(pyProject) || fs.existsSync(reqTxt)) {
-    let pyFramework = '';
-    let content = '';
-    if (fs.existsSync(reqTxt)) {
-      try { content += fs.readFileSync(reqTxt, 'utf8').toLowerCase(); } catch (e) {}
-    }
-    if (fs.existsSync(pyProject)) {
-      try { content += fs.readFileSync(pyProject, 'utf8').toLowerCase(); } catch (e) {}
-    }
-    if (content.includes('fastapi')) pyFramework = 'FastAPI';
-    else if (content.includes('django')) pyFramework = 'Django';
-    else if (content.includes('flask')) pyFramework = 'Flask';
-
-    info.stack = pyFramework ? `Python (${pyFramework})` : 'Python';
-  }
-
-  // 3. Check Rust (Cargo.toml)
-  const cargoToml = path.join(workspaceRoot, 'Cargo.toml');
-  if (fs.existsSync(cargoToml)) {
-    info.stack = 'Rust (Cargo)';
-  }
-
-  // 4. Check PHP (composer.json)
-  const composerJson = path.join(workspaceRoot, 'composer.json');
-  if (fs.existsSync(composerJson)) {
-    try {
-      const comp = JSON.parse(fs.readFileSync(composerJson, 'utf8'));
-      if (comp.description && !info.description) info.description = comp.description;
-      const reqs = Object.keys(comp.require || {});
-      if (reqs.includes('laravel/framework')) info.stack = 'PHP (Laravel)';
-      else if (reqs.includes('symfony/framework-bundle')) info.stack = 'PHP (Symfony)';
-      else info.stack = 'PHP (Composer)';
-    } catch (e) {
-      info.stack = 'PHP';
+    for (const dir of candidateDirs.slice(0, 24)) {
+      const subSig = detectDirStackSignals(dir);
+      for (const fw of subSig.frameworks) fwSet.add(fw);
+      for (const lg of subSig.languages) langSet.add(lg);
+      for (const d of subSig.dependencies) depSet.add(d);
     }
   }
 
-  // 5. Check Go (go.mod)
-  if (fs.existsSync(path.join(workspaceRoot, 'go.mod'))) {
-    info.stack = 'Go';
+  info.dependencies = [...depSet];
+  const frameworks = [...fwSet];
+  const languages = [...langSet];
+  if (frameworks.length > 0) info.framework = frameworks[0];
+
+  if (frameworks.length > 0 && languages.length > 0) {
+    info.stack = `${frameworks.slice(0, 4).join(' + ')} (${languages.slice(0, 2).join(', ')})`;
+  } else if (languages.length > 0) {
+    info.stack = languages.slice(0, 3).join(', ');
+  } else if (frameworks.length > 0) {
+    info.stack = frameworks.slice(0, 4).join(' + ');
   }
 
   // 6. Check README.md for description fallback
@@ -5506,6 +5560,7 @@ module.exports = {
   listRules,
   viewRule,
   syncProject,
+  detectWorkspaceStack,
   syncProjectsIndex,
   getProjectsRegistry,
   isProjectRegistered,

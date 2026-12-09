@@ -229,6 +229,40 @@ async function main() {
   const apsAfterNum = syncEngine.listProjectAntipatterns(fakeVault, 'my-cool-app');
   assert.ok(apsAfterNum.some((a) => a.includes('hardcodear claves API')), 'listProjectAntipatterns must parse numbered list items');
 
+  // 1e. Live manual note freshness overlay + monorepo stack detection
+  const manualNotePath = path.join(fakeVault, '00_Agente', 'Memorias', 'Manual Obsidian Redis Cache Tip.md');
+  fs.writeFileSync(manualNotePath, [
+    '---',
+    'title: "Manual Obsidian Redis Cache Tip"',
+    'project: "my-cool-app"',
+    'tags:',
+    '  - redis',
+    '  - cache',
+    '---',
+    '# Manual Obsidian Redis Cache Tip',
+    '> [!NOTE] **Contexto**',
+    '> Usar Redis pipeline con TTL 120s para evitar stampede en consultas pesadas.',
+    '## Detalles',
+    'Redis pipeline reduce latencia de cache stampede en my-cool-app.',
+  ].join('\n'), 'utf8');
+  const futureTime = new Date(Date.now() + 5000);
+  fs.utimesSync(manualNotePath, futureTime, futureTime);
+
+  const fastCtxMod = require(path.join(repoRoot, 'src', 'project-context-fast.js'));
+  const freshSnap = fastCtxMod.getProjectContextSnapshotFast(fakeVault, { workspacePath: fakeWs });
+  assert.ok(freshSnap.text.includes('Manual Obsidian Redis Cache Tip'), 'SessionStart must immediately pick up newer manual Obsidian notes');
+  const freshRecall = fastCtxMod.recallMemoriesFast(fakeVault, 'redis cache stampede pipeline', { project: 'my-cool-app' });
+  assert.ok(freshRecall.some((m) => m.title === 'Manual Obsidian Redis Cache Tip'), 'PreInvocation recall must pick up newer manual Obsidian notes');
+
+  const monoWs = path.join(tmpRoot, 'mono-erp');
+  fs.mkdirSync(path.join(monoWs, 'erp', 'apps', 'api'), { recursive: true });
+  fs.mkdirSync(path.join(monoWs, 'erp', 'apps', 'web'), { recursive: true });
+  fs.writeFileSync(path.join(monoWs, 'erp', 'apps', 'api', 'package.json'), JSON.stringify({ dependencies: { '@nestjs/core': '^10.0.0', 'better-sqlite3': '^9.0.0' } }), 'utf8');
+  fs.writeFileSync(path.join(monoWs, 'erp', 'apps', 'api', 'tsconfig.json'), '{}', 'utf8');
+  fs.writeFileSync(path.join(monoWs, 'erp', 'apps', 'web', 'package.json'), JSON.stringify({ dependencies: { react: '^19.0.0' } }), 'utf8');
+  const monoStack = syncEngine.detectWorkspaceStack(monoWs);
+  assert.ok(monoStack.stack.includes('NestJS') && monoStack.stack.includes('React') && monoStack.stack.includes('SQLite'), `expected monorepo stack detection, got: ${monoStack.stack}`);
+
   // 3. SessionStart hook (rich memories, rules, numbered antipatterns, and subfolder ancestor match)
   const subWs = path.join(fakeWs, 'apps', 'api');
   fs.mkdirSync(subWs, { recursive: true });

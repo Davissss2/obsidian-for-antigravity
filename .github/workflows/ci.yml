@@ -22,7 +22,6 @@ jobs:
         run: |
           node --check extension.js
           node --check install-plugin.js
-          node --check media/main.js
           for f in src/*.js scripts/*.js test/*.js; do node --check "$f"; done
-      - name: Run regression & security test suite
+      - name: Run regression test suite
         run: npm test

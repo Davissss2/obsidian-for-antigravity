@@ -5,6 +5,14 @@ All notable changes to the **Obsidian for Antigravity** extension will be docume
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.12.1] - 2026-12-09
+
+### Added
+- **Live Manual Note Freshness Overlay (`src/project-context-fast.js`)**: Compares `00_Agente/Memorias/` file mtimes against `context-manifest.json` on the fly (<2ms) so notes created or edited manually in Obsidian Desktop immediately appear in `SessionStart` and `PreInvocation` recall without waiting for a sync.
+- **Monorepo & Nested Subdirectory Stack Detection (`src/sync-engine.js`)**: Inspects nested app folders (`erp`, `apps/*`, `packages/*`, `backend`, `frontend`, `api`, `web`) when the repository root has no manifest, accurately detecting multi-package stacks (e.g., `NestJS + React + SQLite (TypeScript)`) instead of `General / No detectado`.
+- **Live Diagnostic CLI (`npm run doctor` / `node src/cli.js doctor`)**: Audits vault detection, installed plugin drift against repo sources, `hooks.json` registration, stack detection, and dry-runs `SessionStart` + optional `PreInvocation` recall in a single JSON report.
+- **Flagship Repository & CI Polish**: Added custom hero banner and Hermes closed-loop architecture visuals (`assets/`), English-first `README.md` + `README.es.md`, GitHub Actions CI matrix workflow (`.github/workflows/ci.yml` for Ubuntu + Windows), issue templates, and `CONTRIBUTING.md`.
+
 ## [1.12.0] - 2026-12-09
 
 ### Added

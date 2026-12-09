@@ -283,15 +283,107 @@ function resolveProjectForWorkspace(vaultPath, options = {}) {
   };
 }
 
-function loadContextManifestFast(vaultPath) {
-  if (!vaultPath) return null;
-  const manifestPath = path.join(vaultPath, 'context-manifest.json');
-  if (!fs.existsSync(manifestPath)) return null;
+function parseMemoryFileFast(fp, fileName) {
   try {
-    return JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
+    const txt = fs.readFileSync(fp, 'utf8');
+    const stat = fs.statSync(fp);
+    const titleM = txt.match(/^title:\s*"([^"\r\n]+)"/m) || txt.match(/^#+\s*(.+)$/m);
+    const title = titleM ? titleM[1].trim() : fileName.replace(/\.md$/, '');
+    const catM = txt.match(/^category:\s*"?([^"\r\n]+)"?/m);
+    const category = catM ? catM[1].trim() : 'general';
+    const sumM = txt.match(/>\s*\[!(?:NOTE|ABSTRACT|INFO)\][^\r\n]*\r?\n>\s*([^\r\n]+)/i);
+    let summary = sumM ? sumM[1].trim() : '';
+    if (!summary) {
+      summary = txt.replace(/^---[\s\S]*?---/, '').replace(/#+[^\r\n]+/g, '').replace(/\r?\n/g, ' ').trim().slice(0, 140);
+    }
+    const tags = [];
+    const tagsM = txt.match(/^tags:\s*\r?\n((?:\s*-\s*[^\r\n]+\r?\n?)+)/m);
+    if (tagsM) {
+      for (const l of tagsM[1].split(/\r?\n/)) {
+        const tm = l.match(/-\s*([^\r\n]+)/);
+        if (tm) tags.push(tm[1].trim().toLowerCase());
+      }
+    }
+    const projM = txt.match(/^project:\s*["']?([^"'\r\n]+)["']?/m) || txt.match(/###\s*Proyecto:\s*\[\[([^\]]+)\]\]/i);
+    const project = projM ? projM[1].trim() : '';
+    const bodyClean = txt
+      .replace(/^---[\s\S]*?---\r?\n/, '')
+      .replace(/---[\s\S]*?\*Conexiones.*\*[\s\S]*$/, '')
+      .replace(/```[a-zA-Z]*\n?/g, ' ')
+      .replace(/[#*`_>~|]/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+    return {
+      title,
+      category,
+      project: project || undefined,
+      summary: summary.slice(0, 180),
+      tags,
+      bodyExcerpt: bodyClean.slice(0, 1200),
+      relPath: `00_Agente/Memorias/${fileName}`,
+      updated: stat.mtime.toISOString().split('T')[0],
+    };
   } catch (e) {
     return null;
   }
+}
+
+function loadContextManifestFast(vaultPath) {
+  if (!vaultPath) return null;
+  const manifestPath = path.join(vaultPath, 'context-manifest.json');
+  let manifest = null;
+  let manifestMtime = 0;
+  if (fs.existsSync(manifestPath)) {
+    try {
+      manifestMtime = fs.statSync(manifestPath).mtimeMs;
+      manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
+    } catch (e) {
+      manifest = null;
+    }
+  }
+
+  // Freshness overlay: pick up manual/newer Obsidian notes in 00_Agente/Memorias/ (<2ms)
+  const memDir = path.join(vaultPath, '00_Agente', 'Memorias');
+  if (fs.existsSync(memDir)) {
+    try {
+      const baseMems = (manifest && Array.isArray(manifest.memories)) ? [...manifest.memories] : [];
+      const byRel = new Map(baseMems.map((m) => [m.relPath, m]));
+      const diskFiles = fs.readdirSync(memDir).filter((f) => f.endsWith('.md') && !f.startsWith('00'));
+      const diskRels = new Set();
+      let changed = false;
+
+      for (const f of diskFiles) {
+        const rel = `00_Agente/Memorias/${f}`;
+        diskRels.add(rel);
+        const fp = path.join(memDir, f);
+        let mtime = 0;
+        try { mtime = fs.statSync(fp).mtimeMs; } catch (e) { continue; }
+        if (!byRel.has(rel) || mtime > manifestMtime + 500) {
+          const parsed = parseMemoryFileFast(fp, f);
+          if (parsed) {
+            byRel.set(rel, parsed);
+            changed = true;
+          }
+        }
+      }
+
+      // Drop deleted notes from in-memory view
+      for (const rel of [...byRel.keys()]) {
+        if (!diskRels.has(rel)) {
+          byRel.delete(rel);
+          changed = true;
+        }
+      }
+
+      if (!manifest) {
+        manifest = { memories: [...byRel.values()], skills: [], blueprints: [], projects: [], sessions: [] };
+      } else if (changed) {
+        manifest = { ...manifest, memories: [...byRel.values()] };
+      }
+    } catch (e) {}
+  }
+
+  return manifest;
 }
 
 function listProjectMemoriesFast(vaultPath, projectName, aliases = [], limit = 4) {

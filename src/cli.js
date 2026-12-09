@@ -654,6 +654,96 @@ async function main() {
       break;
     }
 
+    case 'doctor': {
+      const pluginInstaller = require('./plugin-installer');
+      const fastCtx = require('./project-context-fast');
+      const workspaceRouter = require('./workspace-router');
+      const params = parseNamedArgs(args);
+      const targetWs = params.workspace || params.path || process.cwd();
+      const query = params.query || '';
+
+      const vaultPath = fastCtx.resolveVaultFast();
+      const pluginStatus = pluginInstaller.getPluginStatus();
+      const issues = [];
+
+      if (!vaultPath) issues.push('No Obsidian vault detected.');
+      if (!pluginStatus.installed) issues.push('Native plugin is not installed (run: npm run install-plugin).');
+
+      // Check installed plugin script drift against local src/ if running inside repo
+      const driftedScripts = [];
+      if (pluginStatus.installed) {
+        const dstDir = path.join(pluginStatus.pluginDir, 'scripts');
+        const checkPairs = [
+          ['session-start-hook.js', 'session-start-hook.js'],
+          ['intent-trigger-hook.js', 'intent-trigger-hook.js'],
+          ['skill-gate-hook.js', 'skill-gate-hook.js'],
+          ['stop-checkpoint-hook.js', 'stop-checkpoint-hook.js'],
+          ['project-context-fast.js', 'project-context-fast.js'],
+          ['mcp-server.js', 'mcp-server.js'],
+          ['workspace-router.js', 'workspace-router.js'],
+        ];
+        for (const [srcFile, dstFile] of checkPairs) {
+          const sp = path.join(__dirname, srcFile);
+          const dp = path.join(dstDir, dstFile);
+          if (!fs.existsSync(dp)) {
+            driftedScripts.push(`missing:${dstFile}`);
+          } else if (fs.existsSync(sp) && fs.readFileSync(sp, 'utf8') !== fs.readFileSync(dp, 'utf8')) {
+            driftedScripts.push(`outdated:${dstFile}`);
+          }
+        }
+        if (driftedScripts.length > 0) {
+          issues.push(`Plugin scripts drift detected (${driftedScripts.join(', ')}). Run: npm run install-plugin`);
+        }
+      }
+
+      // Check hooks.json registered events
+      let registeredHooks = [];
+      const hooksJsonPath = path.join(pluginStatus.pluginDir, 'hooks.json');
+      if (fs.existsSync(hooksJsonPath)) {
+        try {
+          const hCfg = JSON.parse(fs.readFileSync(hooksJsonPath, 'utf8'));
+          for (const [k, v] of Object.entries(hCfg)) {
+            if (v && typeof v === 'object') {
+              const evs = Object.keys(v).filter((e) => e !== 'enabled');
+              registeredHooks.push(`${k}(${evs.join(',')})`);
+            }
+          }
+        } catch (e) {
+          issues.push(`Invalid hooks.json: ${e.message}`);
+        }
+      } else {
+        issues.push('Missing hooks.json in installed plugin.');
+      }
+
+      // Dry-run SessionStart snapshot + optional PreInvocation recall
+      const route = workspaceRouter.resolveWorkspaceRoute(targetWs);
+      const snap = vaultPath ? fastCtx.getProjectContextSnapshotFast(vaultPath, { workspacePath: targetWs }) : null;
+      const projInfo = vaultPath ? fastCtx.resolveProjectForWorkspace(vaultPath, { workspacePath: targetWs }) : null;
+      const recallPreview = (vaultPath && query)
+        ? fastCtx.recallMemoriesFast(vaultPath, query, { project: projInfo.projectName, aliases: projInfo.aliases, limit: 2 })
+        : [];
+
+      const report = {
+        healthy: issues.length === 0,
+        version: pluginStatus.version,
+        vaultPath: vaultPath || null,
+        workspacePath: path.resolve(targetWs),
+        detectedProject: projInfo ? projInfo.projectName : null,
+        detectedStack: syncEngine.detectWorkspaceStack(targetWs).stack,
+        pluginInstalled: pluginStatus.installed,
+        surfaces: pluginStatus.detectedSurfaces.map((s) => s.id),
+        registeredHooks,
+        driftedScripts,
+        routeMatched: !!(route && route.matched),
+        sessionStartChars: snap && snap.text ? snap.text.length : 0,
+        sessionStartPreview: snap && snap.hasProjectData ? snap.text : '(empty)',
+        recallPreview,
+        issues,
+      };
+      console.log(JSON.stringify(report, null, 2));
+      break;
+    }
+
     case 'scope': {
       const workspaceRouter = require('./workspace-router');
       const sub = (args[0] || 'audit').toLowerCase();

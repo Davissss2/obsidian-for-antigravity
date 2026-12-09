@@ -1,6 +1,9 @@
 .git/**
 .github/**
 .agents/**
+assets/**
+README.es.md
+CONTRIBUTING.md
 test/**
 scripts/**
 *.vsix
