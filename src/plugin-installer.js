@@ -101,9 +101,10 @@ function installAntigravityPlugin(targetVaultPath = null, options = {}) {
   const pluginDir = getPluginDir();
   const scriptsDir = path.join(pluginDir, 'scripts');
   const rulesDir = path.join(pluginDir, 'rules');
+  const assetsDir = path.join(pluginDir, 'assets');
   const skillDir = path.join(pluginDir, 'skills', PLUGIN_ID);
 
-  for (const dir of [configDir, pluginDir, scriptsDir, rulesDir, skillDir]) {
+  for (const dir of [configDir, pluginDir, scriptsDir, rulesDir, assetsDir, skillDir]) {
     if (!fs.existsSync(dir)) {
       fs.mkdirSync(dir, { recursive: true });
     }
@@ -148,11 +149,33 @@ function installAntigravityPlugin(targetVaultPath = null, options = {}) {
     }
   }
 
+  // 1b. Copy crisp vector plugin logo into assets/logo.svg (rendered in Antigravity App 2.0 sidebar & Plugins UI)
+  const logoCandidates = [
+    path.join(__dirname, '..', 'media', 'icon.svg'),
+    path.join(__dirname, '..', 'assets', 'logo.svg'),
+  ];
+  const destLogo = path.join(assetsDir, 'logo.svg');
+  let hasLogo = false;
+  for (const srcLogo of logoCandidates) {
+    if (fs.existsSync(srcLogo)) {
+      fs.copyFileSync(srcLogo, destLogo);
+      hasLogo = true;
+      break;
+    }
+  }
+
   // 2. Write plugin.json manifest
   const pluginManifest = {
     name: PLUGIN_ID,
+    displayName: 'Obsidian Brain',
     version: PLUGIN_VERSION,
-    description: 'Obsidian Second Brain, Hermes Bounded Memory, SessionStart Project Context Hook & Compact MCP Server for Antigravity App, IDE & CLI.',
+    description: 'Obsidian Second Brain, Native Antigravity 2.0 MCP App UI, Multi-Surface KI Bridge, Graph Recall, Vault Hygiene & Scoped Skill/MCP Router.',
+    ...(hasLogo ? { logo: 'assets/logo.svg' } : {}),
+    suggestedPrompts: [
+      'Open Obsidian Brain to inspect my knowledge graph and project memories',
+      'Audit my Obsidian vault hygiene for duplicate memories or broken references',
+      'Show project context, antipatterns, and recent sessions for this workspace',
+    ],
     author: {
       name: 'Davissss2',
       url: 'https://github.com/Davissss2',

@@ -4,6 +4,26 @@ const { PLUGIN_VERSION } = require('./version');
 const APP_RESOURCE_URI = 'ui://obsidian/hub.html';
 const APP_MIME_TYPE = 'text/html;profile=mcp-app';
 
+const INLINE_LOGO_SVG = `<svg width="20" height="20" viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+  <defs>
+    <linearGradient id="obg" x1="15%" y1="5%" x2="85%" y2="95%">
+      <stop offset="0%" stop-color="#C084FC"/>
+      <stop offset="50%" stop-color="#8B5CF6"/>
+      <stop offset="100%" stop-color="#4F46E5"/>
+    </linearGradient>
+  </defs>
+  <polygon points="12,1.5 19,6.8 15.8,22.2 12,18.2 8.2,22.2 5,6.8" fill="url(#obg)"/>
+  <polygon points="12,1.5 19,6.8 12,18.2" fill="#E9D5FF" opacity="0.32"/>
+  <line x1="12" y1="6.6" x2="8.4" y2="11.6" stroke="#fff" stroke-width="1" stroke-linecap="round" opacity="0.9"/>
+  <line x1="12" y1="6.6" x2="15.6" y2="11.6" stroke="#fff" stroke-width="1" stroke-linecap="round" opacity="0.9"/>
+  <line x1="8.4" y1="11.6" x2="12" y2="15.2" stroke="#fff" stroke-width="1" stroke-linecap="round" opacity="0.9"/>
+  <line x1="15.6" y1="11.6" x2="12" y2="15.2" stroke="#fff" stroke-width="1" stroke-linecap="round" opacity="0.9"/>
+  <circle cx="12" cy="6.6" r="1.45" fill="#fff"/>
+  <circle cx="8.4" cy="11.6" r="1.3" fill="#67E8F9"/>
+  <circle cx="15.6" cy="11.6" r="1.3" fill="#67E8F9"/>
+  <circle cx="12" cy="15.2" r="1.4" fill="#F472B6"/>
+</svg>`;
+
 /**
  * Self-contained single-document MCP App (SEP-1865 + com.google.antigravity/ui)
  * Renders natively in Antigravity App (2.0) side pane (aux_pane), left sidebar (global),
@@ -25,113 +45,249 @@ function getMcpAppHtml() {
 <title>Obsidian Brain</title>
 <style>
   :root {
-    --bg: var(--color-background-primary, #0f1117);
-    --bg2: var(--color-background-secondary, #171a23);
-    --bg3: var(--color-background-tertiary, #1f2430);
-    --fg: var(--color-text-primary, #e6e8ef);
-    --fg2: var(--color-text-secondary, #9aa3b2);
-    --fg3: var(--color-text-tertiary, #6d7687);
-    --border: var(--color-border-primary, #2a3040);
-    --accent: var(--color-ring-primary, #8b5cf6);
+    --bg: var(--color-background-primary, #0b0d12);
+    --bg2: var(--color-background-secondary, #12151e);
+    --bg3: var(--color-background-tertiary, #1a1f2c);
+    --fg: var(--color-text-primary, #eef1f7);
+    --fg2: var(--color-text-secondary, #98a2b3);
+    --fg3: var(--color-text-tertiary, #667085);
+    --border: var(--color-border-primary, #252b3b);
+    --accent: #8b5cf6;
+    --accent-soft: rgba(139, 92, 246, 0.16);
+    --accent-hover: #7c3aed;
     --ok: var(--color-text-success, #34d399);
     --warn: var(--color-text-warning, #fbbf24);
     --danger: var(--color-text-danger, #f87171);
-    --font: var(--font-sans, system-ui, -apple-system, Segoe UI, sans-serif);
+    --font: var(--font-sans, Inter, system-ui, -apple-system, Segoe UI, sans-serif);
+    --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
   }
   [data-theme="light"] {
-    --bg: var(--color-background-primary, #ffffff);
-    --bg2: var(--color-background-secondary, #f5f6fa);
-    --bg3: var(--color-background-tertiary, #eceef5);
-    --fg: var(--color-text-primary, #171923);
-    --fg2: var(--color-text-secondary, #4a5568);
-    --fg3: var(--color-text-tertiary, #718096);
-    --border: var(--color-border-primary, #d8dde8);
+    --bg: var(--color-background-primary, #f8f9fc);
+    --bg2: var(--color-background-secondary, #ffffff);
+    --bg3: var(--color-background-tertiary, #eef1f7);
+    --fg: var(--color-text-primary, #111827);
+    --fg2: var(--color-text-secondary, #4b5563);
+    --fg3: var(--color-text-tertiary, #6b7280);
+    --border: var(--color-border-primary, #e2e6ef);
+    --accent-soft: rgba(139, 92, 246, 0.1);
   }
   * { box-sizing: border-box; }
   html, body {
     margin: 0; padding: 0;
     background: var(--bg); color: var(--fg);
-    font-family: var(--font); font-size: 13px; line-height: 1.45;
-    min-height: 100%;
+    font-family: var(--font); font-size: 13px; line-height: 1.5;
+    height: 100%; overflow: hidden;
+    -webkit-font-smoothing: antialiased;
   }
-  .shell { display: flex; flex-direction: column; min-height: 100vh; }
+  ::-webkit-scrollbar { width: 7px; height: 7px; }
+  ::-webkit-scrollbar-track { background: transparent; }
+  ::-webkit-scrollbar-thumb { background: var(--border); border-radius: 99px; }
+  ::-webkit-scrollbar-thumb:hover { background: var(--fg3); }
+
+  .shell { display: flex; flex-direction: column; height: 100vh; }
+
   header {
-    display: flex; align-items: center; justify-content: space-between; gap: 10px;
-    padding: 10px 14px; border-bottom: 1px solid var(--border); background: var(--bg2);
-    position: sticky; top: 0; z-index: 10;
+    display: flex; align-items: center; justify-content: space-between; gap: 12px;
+    padding: 10px 16px; border-bottom: 1px solid var(--border); background: var(--bg2);
+    flex-shrink: 0;
   }
-  .brand { display: flex; align-items: center; gap: 8px; font-weight: 600; font-size: 14px; }
-  .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--ok); }
-  .vault-tag { font-size: 11px; color: var(--fg2); background: var(--bg3); padding: 2px 7px; border-radius: 999px; border: 1px solid var(--border); }
-  .hdr-actions { display: flex; gap: 6px; flex-wrap: wrap; }
+  .brand { display: flex; align-items: center; gap: 9px; font-weight: 600; font-size: 14px; letter-spacing: -0.01em; }
+  .brand-logo { display: inline-flex; align-items: center; justify-content: center; width: 26px; height: 26px; border-radius: 7px; background: var(--accent-soft); border: 1px solid rgba(139,92,246,0.28); }
+  .vault-tag {
+    font-size: 11px; font-weight: 500; color: var(--fg2); background: var(--bg3);
+    padding: 2px 9px; border-radius: 999px; border: 1px solid var(--border);
+    display: inline-flex; align-items: center; gap: 6px;
+  }
+  .live-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--ok); box-shadow: 0 0 8px var(--ok); }
+  .hdr-actions { display: flex; gap: 6px; align-items: center; }
+
   button {
     appearance: none; border: 1px solid var(--border); background: var(--bg3); color: var(--fg);
-    padding: 5px 10px; border-radius: 6px; font-size: 12px; cursor: pointer; font-family: inherit;
-    transition: border-color .15s, opacity .15s;
+    padding: 6px 11px; border-radius: 7px; font-size: 12px; font-weight: 500; cursor: pointer;
+    font-family: inherit; display: inline-flex; align-items: center; gap: 6px;
+    transition: background .14s, border-color .14s, color .14s, transform .08s;
   }
-  button:hover { border-color: var(--accent); }
+  button:focus { outline: none; }
+  button:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+  button:hover:not(:disabled) { border-color: var(--accent); background: var(--accent-soft); }
+  button:active:not(:disabled) { transform: translateY(0.5px); }
   button.primary { background: var(--accent); color: #fff; border-color: var(--accent); }
-  button.danger { border-color: var(--danger); color: var(--danger); }
-  button:disabled { opacity: .5; cursor: default; }
+  button.primary:hover:not(:disabled) { background: var(--accent-hover); border-color: var(--accent-hover); }
+  button.ghost { background: transparent; border-color: transparent; color: var(--fg2); }
+  button.ghost:hover:not(:disabled) { background: var(--bg3); color: var(--fg); border-color: var(--border); }
+  button.danger { border-color: rgba(248,113,113,0.45); color: var(--danger); background: rgba(248,113,113,0.08); }
+  button.danger:hover:not(:disabled) { border-color: var(--danger); background: rgba(248,113,113,0.16); }
+  button.sm { padding: 4px 8px; font-size: 11px; border-radius: 6px; }
+  button:disabled { opacity: .45; cursor: default; }
+
   nav.tabs {
-    display: flex; gap: 4px; padding: 8px 14px 0; border-bottom: 1px solid var(--border);
-    background: var(--bg2); overflow-x: auto;
+    display: flex; gap: 4px; padding: 0 16px; border-bottom: 1px solid var(--border);
+    background: var(--bg2); overflow-x: auto; flex-shrink: 0;
   }
   nav.tabs button {
     border: none; border-bottom: 2px solid transparent; border-radius: 0;
-    background: transparent; color: var(--fg2); padding: 7px 10px; font-weight: 500;
+    background: transparent; color: var(--fg2); padding: 9px 12px; font-weight: 500;
   }
-  nav.tabs button.active { color: var(--fg); border-bottom-color: var(--accent); }
-  main { padding: 14px; flex: 1; display: flex; flex-direction: column; gap: 12px; }
-  .kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(110px, 1fr)); gap: 8px; }
+  nav.tabs button:hover { background: transparent; color: var(--fg); border-color: transparent; }
+  nav.tabs button.active { color: var(--fg); border-bottom-color: var(--accent); background: transparent; }
+  nav.tabs .tab-badge {
+    font-size: 10px; padding: 1px 6px; border-radius: 99px; background: var(--bg3); color: var(--fg2);
+  }
+  nav.tabs button.active .tab-badge { background: var(--accent-soft); color: #c4b5fd; }
+
+  main {
+    flex: 1; min-height: 0; overflow: auto; padding: 16px;
+    display: flex; flex-direction: column; gap: 14px;
+  }
+  main.flush { padding: 12px 16px 14px; overflow: hidden; }
+
+  .kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(125px, 1fr)); gap: 10px; }
   .kpi {
-    background: var(--bg2); border: 1px solid var(--border); border-radius: 8px; padding: 10px 12px;
+    background: var(--bg2); border: 1px solid var(--border); border-radius: 10px;
+    padding: 12px 14px; position: relative; overflow: hidden; cursor: pointer;
+    transition: border-color .15s, transform .12s;
   }
-  .kpi .val { font-size: 20px; font-weight: 700; }
-  .kpi .lbl { font-size: 11px; color: var(--fg2); text-transform: uppercase; letter-spacing: .04em; }
+  .kpi::before { content: ""; position: absolute; top: 0; left: 0; right: 0; height: 2px; background: var(--kcolor, var(--accent)); opacity: .85; }
+  .kpi:hover { border-color: var(--kcolor, var(--accent)); transform: translateY(-1px); }
+  .kpi .val { font-size: 22px; font-weight: 700; letter-spacing: -0.02em; line-height: 1.2; }
+  .kpi .lbl { font-size: 11px; color: var(--fg2); margin-top: 3px; text-transform: uppercase; letter-spacing: .05em; }
+
   .card {
-    background: var(--bg2); border: 1px solid var(--border); border-radius: 8px; padding: 12px;
+    background: var(--bg2); border: 1px solid var(--border); border-radius: 10px; padding: 14px;
+    display: flex; flex-direction: column; gap: 10px;
   }
-  .card h3 { margin: 0 0 8px; font-size: 13px; display: flex; justify-content: space-between; align-items: center; }
+  .card h3 {
+    margin: 0; font-size: 13px; font-weight: 600;
+    display: flex; justify-content: space-between; align-items: center; gap: 8px;
+  }
   .list { display: flex; flex-direction: column; gap: 6px; }
   .row {
-    display: flex; align-items: center; justify-content: space-between; gap: 8px;
-    padding: 8px 10px; border-radius: 6px; background: var(--bg); border: 1px solid var(--border);
+    display: flex; align-items: center; justify-content: space-between; gap: 10px;
+    padding: 9px 11px; border-radius: 8px; background: var(--bg); border: 1px solid var(--border);
+    transition: border-color .14s, background .14s;
   }
-  .row:hover { border-color: var(--accent); }
-  .row-main { min-width: 0; flex: 1; cursor: pointer; }
-  .row-title { font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-  .row-sub { font-size: 11px; color: var(--fg2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .row.clickable { cursor: pointer; }
+  .row.clickable:hover, .row.selected { border-color: var(--accent); background: var(--accent-soft); }
+  .row-main { min-width: 0; flex: 1; }
+  .row-title { font-weight: 600; font-size: 12.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .row-sub { font-size: 11.5px; color: var(--fg2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; margin-top: 1px; }
+
   .pill {
-    font-size: 10px; padding: 2px 6px; border-radius: 999px; background: var(--bg3);
-    color: var(--fg2); border: 1px solid var(--border); white-space: nowrap;
+    font-size: 10.5px; padding: 2px 7px; border-radius: 999px; background: var(--bg3);
+    color: var(--fg2); border: 1px solid var(--border); white-space: nowrap; font-weight: 500;
   }
-  .pill.warn { color: var(--warn); border-color: var(--warn); }
-  .pill.ok { color: var(--ok); border-color: var(--ok); }
+  .pill.accent { color: #c4b5fd; border-color: rgba(139,92,246,0.4); background: var(--accent-soft); }
+  .pill.warn { color: var(--warn); border-color: rgba(251,191,36,0.45); background: rgba(251,191,36,0.08); }
+  .pill.ok { color: var(--ok); border-color: rgba(52,211,153,0.4); background: rgba(52,211,153,0.08); }
+
   input, textarea, select {
     width: 100%; background: var(--bg); color: var(--fg); border: 1px solid var(--border);
-    border-radius: 6px; padding: 7px 9px; font-family: inherit; font-size: 12px;
+    border-radius: 7px; padding: 7px 10px; font-family: inherit; font-size: 12.5px;
+    transition: border-color .14s;
   }
-  textarea { min-height: 74px; resize: vertical; }
-  .grid-2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 10px; }
-  .toolbar { display: flex; gap: 8px; align-items: center; }
-  .preview {
-    white-space: pre-wrap; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-    font-size: 12px; max-height: 300px; overflow: auto; background: var(--bg);
-    border: 1px solid var(--border); border-radius: 6px; padding: 10px;
+  input:focus, textarea:focus, select:focus { outline: none; border-color: var(--accent); }
+  textarea { min-height: 90px; resize: vertical; font-family: var(--mono); font-size: 12px; }
+
+  .grid-2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 12px; }
+  .toolbar { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+
+  /* Graph workspace */
+  .graph-shell {
+    display: flex; flex-direction: column; flex: 1; min-height: 0; gap: 10px;
   }
-  canvas#graph {
-    width: 100%; height: 360px; display: block; border-radius: 6px;
-    background: var(--bg); border: 1px solid var(--border); cursor: pointer;
+  .graph-bar {
+    display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;
+    background: var(--bg2); border: 1px solid var(--border); border-radius: 10px; padding: 8px 12px;
   }
-  .legend { display: flex; gap: 10px; flex-wrap: wrap; font-size: 11px; color: var(--fg2); margin-top: 6px; }
-  .legend span::before { content: ""; display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 4px; vertical-align: middle; background: var(--c); }
+  .graph-filters { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
+  .chip {
+    display: inline-flex; align-items: center; gap: 5px; font-size: 11.5px; padding: 4px 9px;
+    border-radius: 99px; border: 1px solid var(--border); background: var(--bg); color: var(--fg);
+    cursor: pointer; user-select: none; transition: opacity .15s, border-color .15s;
+  }
+  .chip .sw { width: 8px; height: 8px; border-radius: 50%; background: var(--c); }
+  .chip.off { opacity: 0.35; }
+  .chip:hover { border-color: var(--c); }
+
+  .graph-stage {
+    position: relative; flex: 1; min-height: 360px; display: flex; gap: 12px; overflow: hidden;
+  }
+  .graph-canvas-wrap {
+    position: relative; flex: 1; min-width: 0; border-radius: 10px;
+    background: radial-gradient(circle at 50% 45%, rgba(139,92,246,0.06), transparent 65%), var(--bg2);
+    border: 1px solid var(--border); overflow: hidden;
+  }
+  canvas#graph { width: 100%; height: 100%; display: block; cursor: grab; }
+  canvas#graph:active { cursor: grabbing; }
+  .graph-hud {
+    position: absolute; bottom: 10px; left: 10px; display: flex; gap: 6px; align-items: center;
+    background: rgba(11,13,18,0.78); backdrop-filter: blur(6px);
+    border: 1px solid var(--border); border-radius: 8px; padding: 4px 9px;
+    font-size: 11px; color: var(--fg2); pointer-events: none;
+  }
+  [data-theme="light"] .graph-hud { background: rgba(255,255,255,0.88); }
+  .graph-hover-tip {
+    position: absolute; top: 10px; left: 10px; max-width: 320px;
+    background: rgba(18,21,30,0.92); backdrop-filter: blur(8px);
+    border: 1px solid var(--accent); border-radius: 8px; padding: 7px 10px;
+    font-size: 11.5px; pointer-events: none; display: none;
+  }
+  [data-theme="light"] .graph-hover-tip { background: rgba(255,255,255,0.95); }
+
+  /* Split-pane & inspector */
+  .split { display: grid; grid-template-columns: minmax(250px, 340px) 1fr; gap: 12px; flex: 1; min-height: 0; }
+  @media (max-width: 760px) { .split { grid-template-columns: 1fr; } }
+  .pane-scroll { overflow-y: auto; min-height: 0; display: flex; flex-direction: column; gap: 6px; padding-right: 2px; }
+  .inspector {
+    width: 380px; max-width: 44%; flex-shrink: 0;
+    background: var(--bg2); border: 1px solid var(--border); border-radius: 10px;
+    display: flex; flex-direction: column; overflow: hidden;
+  }
+  .inspector-hdr {
+    padding: 10px 12px; border-bottom: 1px solid var(--border);
+    display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  }
+  .inspector-body { padding: 12px; overflow-y: auto; flex: 1; min-height: 0; }
+
+  /* Rendered Markdown */
+  .md { font-size: 12.8px; line-height: 1.6; color: var(--fg); word-break: break-word; }
+  .md h1 { font-size: 16px; margin: 0 0 10px; padding-bottom: 6px; border-bottom: 1px solid var(--border); }
+  .md h2 { font-size: 14px; margin: 14px 0 6px; color: #c4b5fd; }
+  [data-theme="light"] .md h2 { color: #6d28d9; }
+  .md h3 { font-size: 13px; margin: 10px 0 4px; }
+  .md p { margin: 0 0 8px; }
+  .md ul { margin: 4px 0 8px; padding-left: 18px; }
+  .md li { margin: 2px 0; }
+  .md code {
+    font-family: var(--mono); font-size: 11.5px; background: var(--bg3);
+    padding: 1px 5px; border-radius: 4px; border: 1px solid var(--border);
+  }
+  .md pre {
+    background: var(--bg); border: 1px solid var(--border); border-radius: 7px;
+    padding: 10px; overflow-x: auto; font-family: var(--mono); font-size: 11.5px; margin: 8px 0;
+  }
+  .md pre code { background: none; border: none; padding: 0; }
+  .md .callout {
+    border-left: 3px solid var(--accent); background: var(--accent-soft);
+    padding: 8px 10px; border-radius: 0 7px 7px 0; margin: 8px 0; font-size: 12px;
+  }
+  .md a.wikilink {
+    color: #a78bfa; text-decoration: none; border-bottom: 1px dashed rgba(167,139,250,0.6);
+    cursor: pointer; font-weight: 500;
+  }
+  .md a.wikilink:hover { color: #ddd6fe; border-bottom-style: solid; }
+  [data-theme="light"] .md a.wikilink { color: #6d28d9; }
+
   .toast {
-    position: fixed; bottom: 12px; right: 12px; background: var(--bg3); color: var(--fg);
-    border: 1px solid var(--accent); padding: 7px 12px; border-radius: 6px; font-size: 12px;
-    display: none; z-index: 50;
+    position: fixed; bottom: 14px; right: 14px; background: var(--bg2); color: var(--fg);
+    border: 1px solid var(--accent); box-shadow: 0 8px 24px rgba(0,0,0,0.35);
+    padding: 8px 13px; border-radius: 8px; font-size: 12px; display: none; z-index: 60;
   }
   .muted { color: var(--fg2); font-size: 12px; }
+  .empty-state {
+    display: flex; flex-direction: column; align-items: center; justify-content: center;
+    text-align: center; padding: 36px 20px; color: var(--fg2); gap: 8px; flex: 1;
+  }
   .hidden { display: none !important; }
 </style>
 </head>
@@ -139,27 +295,30 @@ function getMcpAppHtml() {
 <div class="shell">
   <header>
     <div class="brand">
-      <span class="dot"></span>
+      <span class="brand-logo">${INLINE_LOGO_SVG}</span>
       <span>Obsidian Brain</span>
-      <span id="vaultBadge" class="vault-tag">v${PLUGIN_VERSION}</span>
+      <span id="vaultBadge" class="vault-tag"><span class="live-dot"></span><span>v${PLUGIN_VERSION}</span></span>
     </div>
     <div class="hdr-actions">
-      <button id="btnSync">Sync</button>
-      <button id="btnRefresh">Refresh</button>
+      <button id="btnSync" title="Sync vault, skills, and native KIs">
+        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16"/><path d="M16 16h5v5"/></svg>
+        Sync
+      </button>
+      <button id="btnRefresh" title="Reload snapshot">Refresh</button>
     </div>
   </header>
 
   <nav class="tabs" id="tabBar">
     <button data-tab="overview" class="active">Overview</button>
-    <button data-tab="graph">Graph</button>
-    <button data-tab="memories">Memories</button>
-    <button data-tab="projects">Projects</button>
-    <button data-tab="hygiene">Hygiene</button>
+    <button data-tab="graph">Graph <span class="tab-badge" id="bGraph">0</span></button>
+    <button data-tab="memories">Memories <span class="tab-badge" id="bMems">0</span></button>
+    <button data-tab="projects">Projects <span class="tab-badge" id="bProjs">0</span></button>
+    <button data-tab="hygiene">Hygiene <span class="tab-badge" id="bHyg">0</span></button>
     <button data-tab="scope">Scope Pool</button>
   </nav>
 
   <main id="content">
-    <div class="muted">Connecting to Antigravity host...</div>
+    <div class="empty-state">Connecting to Antigravity host...</div>
   </main>
 </div>
 <div id="toast" class="toast"></div>
@@ -167,29 +326,62 @@ function getMcpAppHtml() {
 <script>
 (function () {
   const APP_VERSION = ${JSON.stringify(PLUGIN_VERSION)};
+  const GROUP_COLORS = {
+    hub: '#a855f7',
+    soul: '#c084fc',
+    project: '#f59e0b',
+    memory: '#38bdf8',
+    skill: '#10b981',
+    session: '#ec4899',
+    other: '#94a3b8',
+  };
+  const GROUP_LABELS = {
+    hub: 'Hub', soul: 'Core', project: 'Projects', memory: 'Memories', skill: 'Skills', session: 'Sessions',
+  };
+
   let nextRpcId = 1;
   const pending = new Map();
   let hostCapabilities = {};
   let activeTab = 'overview';
   let state = null;
   let searchQuery = '';
+  let projectFilter = '';
   let selectedNote = null;
-  let graphNodes = [];
-  let graphEdges = [];
+  let editingNote = false;
+
+  // Interactive graph state
+  const enabledGroups = new Set(['hub', 'soul', 'project', 'memory', 'skill', 'session', 'other']);
+  let graphSearch = '';
+  let simNodes = [];
+  let simEdges = [];
+  let adjMap = new Map();
+  let simAlpha = 0;
+  let rafId = null;
+  let cam = { x: 0, y: 0, zoom: 1 };
+  let hoveredNode = null;
+  let selectedGraphNode = null;
+  let dragNode = null;
+  let isPanning = false;
+  let panStart = { x: 0, y: 0, cx: 0, cy: 0 };
+  let pointerMoved = false;
 
   function toast(msg) {
     const el = document.getElementById('toast');
     el.textContent = msg;
     el.style.display = 'block';
     clearTimeout(toast._t);
-    toast._t = setTimeout(() => { el.style.display = 'none'; }, 2600);
+    toast._t = setTimeout(() => { el.style.display = 'none'; }, 2800);
+  }
+
+  function esc(s) {
+    return String(s || '')
+      .replace(/&/g, '&amp;').replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;').replace(/"/g, '&quot;');
   }
 
   function applyHostContext(ctx) {
     if (!ctx) return;
-    if (ctx.theme) {
-      document.documentElement.setAttribute('data-theme', ctx.theme);
-    }
+    if (ctx.theme) document.documentElement.setAttribute('data-theme', ctx.theme);
     const vars = ctx.styles && ctx.styles.variables;
     if (vars && typeof vars === 'object') {
       for (const [k, v] of Object.entries(vars)) {
@@ -198,9 +390,7 @@ function getMcpAppHtml() {
     }
   }
 
-  function postRpc(payload) {
-    window.parent.postMessage(payload, '*');
-  }
+  function postRpc(payload) { window.parent.postMessage(payload, '*'); }
 
   function sendRequest(method, params) {
     const id = nextRpcId++;
@@ -246,11 +436,17 @@ function getMcpAppHtml() {
     toast('Attached "' + title + '" to next prompt');
   }
 
-  function notifySize() {
-    try {
-      const h = Math.min(Math.max(document.body.scrollHeight, 320), 780);
-      sendNotification('ui/notifications/size-changed', { height: h });
-    } catch (e) {}
+  function updateBadges() {
+    if (!state) return;
+    const s = state.stats || {};
+    const badge = document.getElementById('vaultBadge');
+    badge.innerHTML = '<span class="live-dot"></span><span>' + esc(state.vaultName || 'Obsidian Vault') + ' · v' + esc(state.version || APP_VERSION) + '</span>';
+    document.getElementById('bGraph').textContent = (state.graph && state.graph.nodes ? state.graph.nodes.length : 0);
+    document.getElementById('bMems').textContent = s.memories || (state.memories || []).length;
+    document.getElementById('bProjs').textContent = (state.projects || []).length;
+    const h = state.hygiene || {};
+    const hCount = (h.duplicates || []).length + (h.brokenRefs || []).length + (h.staleOrphans || []).length;
+    document.getElementById('bHyg').textContent = hCount;
   }
 
   function ingestToolResult(result) {
@@ -260,16 +456,14 @@ function getMcpAppHtml() {
     } else if (result.content && result.content[0] && result.content[0].text) {
       try { state = JSON.parse(result.content[0].text); } catch (e) {}
     }
-    if (state && state.vaultName) {
-      document.getElementById('vaultBadge').textContent = state.vaultName + ' · v' + (state.version || APP_VERSION);
-    }
+    updateBadges();
+    initGraphData();
     render();
   }
 
   window.addEventListener('message', (ev) => {
     const msg = ev.data;
     if (!msg || typeof msg !== 'object' || msg.jsonrpc !== '2.0') return;
-
     if (msg.id !== undefined && !msg.method) {
       const entry = pending.get(msg.id);
       if (entry) {
@@ -279,116 +473,671 @@ function getMcpAppHtml() {
       }
       return;
     }
-
     if (msg.method === 'ping' && msg.id !== undefined) {
       postRpc({ jsonrpc: '2.0', id: msg.id, result: {} });
       return;
     }
-
     if (msg.method === 'ui/notifications/host-context-changed') {
       applyHostContext(msg.params);
-      if (activeTab === 'graph') drawGraph();
+      if (activeTab === 'graph') drawGraphFrame();
       return;
     }
-
     if (msg.method === 'ui/notifications/tool-result') {
       ingestToolResult(msg.params);
-      return;
     }
   });
 
-  function esc(s) {
-    return String(s || '')
-      .replace(/&/g, '&amp;').replace(/</g, '&lt;')
-      .replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+  /* Safe Lightweight Markdown Renderer with clickable [[wikilinks]] */
+  function renderMarkdown(raw) {
+    const body = String(raw || '').replace(/^---[\\s\\S]*?---\\r?\\n?/, '');
+    const lines = body.split(/\\r?\\n/);
+    let html = '';
+    let inCode = false;
+    let inList = false;
+    let codeBuf = [];
+
+    function inlineFmt(str) {
+      let s = esc(str);
+      s = s.replace(/\\[\\[([^\\]|#]+)(?:\\|([^\\]]+))?\\]\\]/g, (_, target, label) =>
+        '<a class="wikilink" data-wiki="' + esc(target.trim()) + '">' + esc((label || target).trim()) + '</a>'
+      );
+      s = s.replace(/\`([^\`]+)\`/g, '<code>$1</code>');
+      s = s.replace(/\\*\\*([^*]+)\\*\\*/g, '<strong>$1</strong>');
+      s = s.replace(/\\*([^*]+)\\*/g, '<em>$1</em>');
+      return s;
+    }
+
+    for (const line of lines) {
+      if (line.trim().startsWith('\`\`\`')) {
+        if (inList) { html += '</ul>'; inList = false; }
+        if (!inCode) { inCode = true; codeBuf = []; }
+        else { html += '<pre><code>' + esc(codeBuf.join('\\n')) + '</code></pre>'; inCode = false; }
+        continue;
+      }
+      if (inCode) { codeBuf.push(line); continue; }
+
+      const t = line.trim();
+      if (!t) {
+        if (inList) { html += '</ul>'; inList = false; }
+        continue;
+      }
+      if (t.startsWith('# ')) { if (inList) { html += '</ul>'; inList = false; } html += '<h1>' + inlineFmt(t.slice(2)) + '</h1>'; continue; }
+      if (t.startsWith('## ')) { if (inList) { html += '</ul>'; inList = false; } html += '<h2>' + inlineFmt(t.slice(3)) + '</h2>'; continue; }
+      if (t.startsWith('### ')) { if (inList) { html += '</ul>'; inList = false; } html += '<h3>' + inlineFmt(t.slice(4)) + '</h3>'; continue; }
+      if (t.startsWith('> ')) {
+        if (inList) { html += '</ul>'; inList = false; }
+        const cleanQ = t.slice(2).replace(/^\\[![A-Z]+\\]\\s*/i, '');
+        if (cleanQ) html += '<div class="callout">' + inlineFmt(cleanQ) + '</div>';
+        continue;
+      }
+      if (/^[-*]\\s+/.test(t)) {
+        if (!inList) { html += '<ul>'; inList = true; }
+        html += '<li>' + inlineFmt(t.replace(/^[-*]\\s+/, '')) + '</li>';
+        continue;
+      }
+      if (inList) { html += '</ul>'; inList = false; }
+      if (/^---+$/.test(t)) { html += '<hr style="border:none;border-top:1px solid var(--border);margin:10px 0"/>'; continue; }
+      html += '<p>' + inlineFmt(t) + '</p>';
+    }
+    if (inList) html += '</ul>';
+    if (inCode) html += '<pre><code>' + esc(codeBuf.join('\\n')) + '</code></pre>';
+    return html || '<div class="muted">Empty note.</div>';
   }
 
-  async function openNotePreview(notePath, title) {
+  function wireWikilinks(container) {
+    container.querySelectorAll('a.wikilink').forEach((a) => {
+      a.onclick = () => openNotePreview(a.dataset.wiki, a.dataset.wiki);
+    });
+  }
+
+  async function openNotePreview(notePath, title, stayOnGraph) {
     try {
+      editingNote = false;
       const data = await callUiAction('read_note', { notePath });
       selectedNote = { title: title || data.title || notePath, relPath: data.relPath || notePath, content: data.content || '' };
+      if (!stayOnGraph && activeTab !== 'memories' && activeTab !== 'graph') {
+        activeTab = 'memories';
+        updateTabButtons();
+      }
       render();
     } catch (e) {
       toast(e.message);
     }
   }
 
+  /* ==================== INTERACTIVE FORCE GRAPH ==================== */
+  function initGraphData() {
+    const g = (state && state.graph) ? state.graph : { nodes: [], edges: [] };
+    const rawNodes = g.nodes || [];
+    const rawEdges = g.edges || g.links || [];
+
+    const byId = new Map();
+    const degree = new Map();
+    for (const e of rawEdges) {
+      degree.set(e.source, (degree.get(e.source) || 0) + 1);
+      degree.set(e.target, (degree.get(e.target) || 0) + 1);
+    }
+
+    // Golden-angle spiral initial placement by group cluster so physics settles fast and cleanly
+    const groupAngles = { hub: 0, soul: 0.4, project: 1.5, memory: 2.8, skill: 4.1, session: 5.3, other: 6.0 };
+    simNodes = rawNodes.map((n, i) => {
+      const grp = n.group || n.type || 'other';
+      const deg = degree.get(n.id) || 0;
+      const baseAngle = (groupAngles[grp] || 0) + (i * 2.39996);
+      const radius = grp === 'hub' ? 0 : (grp === 'project' ? 95 + (i % 5) * 20 : 150 + Math.sqrt(i + 1) * 32);
+      const node = {
+        id: n.id,
+        label: n.label || n.id,
+        group: grp,
+        path: n.relPath || n.path || '',
+        degree: deg,
+        r: grp === 'hub' ? 11 : Math.min(9.5, 4.2 + Math.sqrt(deg) * 1.4),
+        x: Math.cos(baseAngle) * radius,
+        y: Math.sin(baseAngle) * radius,
+        vx: 0,
+        vy: 0,
+      };
+      byId.set(node.id, node);
+      return node;
+    });
+
+    simEdges = [];
+    adjMap = new Map();
+    for (const e of rawEdges) {
+      const s = byId.get(e.source);
+      const t = byId.get(e.target);
+      if (!s || !t || s === t) continue;
+      simEdges.push({ source: s, target: t });
+      if (!adjMap.has(s.id)) adjMap.set(s.id, new Set());
+      if (!adjMap.has(t.id)) adjMap.set(t.id, new Set());
+      adjMap.get(s.id).add(t.id);
+      adjMap.get(t.id).add(s.id);
+    }
+
+    // Pre-warm 60 iterations silently so the graph opens already beautifully laid out!
+    simAlpha = 1.0;
+    for (let k = 0; k < 65; k++) stepPhysics();
+    simAlpha = 0.25;
+  }
+
+  function stepPhysics() {
+    const visible = simNodes.filter((n) => enabledGroups.has(n.group));
+    const nCount = visible.length;
+    if (nCount === 0) return;
+
+    const repulse = 1150;
+    const gravity = 0.022;
+    const springLen = 78;
+    const springK = 0.042;
+    const damping = 0.82;
+
+    for (let i = 0; i < nCount; i++) {
+      const a = visible[i];
+      for (let j = i + 1; j < nCount; j++) {
+        const b = visible[j];
+        let dx = b.x - a.x;
+        let dy = b.y - a.y;
+        let dist2 = dx * dx + dy * dy + 25;
+        if (dist2 > 140000) continue; // spatial cutoff for 60fps
+        const dist = Math.sqrt(dist2);
+        const force = (repulse / dist2) * simAlpha;
+        const fx = (dx / dist) * force;
+        const fy = (dy / dist) * force;
+        a.vx -= fx; a.vy -= fy;
+        b.vx += fx; b.vy += fy;
+      }
+    }
+
+    for (const e of simEdges) {
+      const a = e.source, b = e.target;
+      if (!enabledGroups.has(a.group) || !enabledGroups.has(b.group)) continue;
+      const dx = b.x - a.x;
+      const dy = b.y - a.y;
+      const dist = Math.sqrt(dx * dx + dy * dy) || 1;
+      const delta = (dist - springLen) * springK * simAlpha;
+      const fx = (dx / dist) * delta;
+      const fy = (dy / dist) * delta;
+      a.vx += fx; a.vy += fy;
+      b.vx -= fx; b.vy -= fy;
+    }
+
+    for (const n of visible) {
+      if (n === dragNode) { n.vx = 0; n.vy = 0; continue; }
+      const gPull = n.group === 'hub' ? 0.14 : gravity;
+      n.vx = (n.vx - n.x * gPull * simAlpha) * damping;
+      n.vy = (n.vy - n.y * gPull * simAlpha) * damping;
+      // Clamp max velocity for rock-solid stability
+      const speed = Math.hypot(n.vx, n.vy);
+      if (speed > 26) { n.vx = (n.vx / speed) * 26; n.vy = (n.vy / speed) * 26; }
+      n.x += n.vx;
+      n.y += n.vy;
+    }
+
+    simAlpha *= 0.965;
+  }
+
+  function fitGraphToView() {
+    const canvas = document.getElementById('graph');
+    if (!canvas) return;
+    const rect = canvas.getBoundingClientRect();
+    const visible = simNodes.filter((n) => enabledGroups.has(n.group));
+    if (!visible.length || rect.width < 40 || rect.height < 40) return;
+
+    let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
+    for (const n of visible) {
+      if (n.x < minX) minX = n.x;
+      if (n.x > maxX) maxX = n.x;
+      if (n.y < minY) minY = n.y;
+      if (n.y > maxY) maxY = n.y;
+    }
+    const spanX = Math.max(maxX - minX, 140);
+    const spanY = Math.max(maxY - minY, 140);
+    cam.x = (minX + maxX) / 2;
+    cam.y = (minY + maxY) / 2;
+    cam.zoom = Math.max(0.28, Math.min(1.65, Math.min((rect.width - 90) / spanX, (rect.height - 90) / spanY)));
+  }
+
+  function worldToScreen(wx, wy, w, h) {
+    return { x: (wx - cam.x) * cam.zoom + w / 2, y: (wy - cam.y) * cam.zoom + h / 2 };
+  }
+  function screenToWorld(sx, sy, w, h) {
+    return { x: (sx - w / 2) / cam.zoom + cam.x, y: (sy - h / 2) / cam.zoom + cam.y };
+  }
+
+  function drawGraphFrame() {
+    const canvas = document.getElementById('graph');
+    if (!canvas) return;
+    const rect = canvas.getBoundingClientRect();
+    const w = Math.max(240, rect.width);
+    const h = Math.max(240, rect.height);
+    const dpr = window.devicePixelRatio || 1;
+    if (canvas.width !== Math.round(w * dpr) || canvas.height !== Math.round(h * dpr)) {
+      canvas.width = Math.round(w * dpr);
+      canvas.height = Math.round(h * dpr);
+    }
+
+    const ctx = canvas.getContext('2d');
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.clearRect(0, 0, w, h);
+
+    const q = graphSearch.trim().toLowerCase();
+    const focusNode = hoveredNode || selectedGraphNode;
+    const focusNeighbors = focusNode ? (adjMap.get(focusNode.id) || new Set()) : null;
+    const isLight = document.documentElement.getAttribute('data-theme') === 'light';
+    const labelFg = isLight ? '#111827' : '#e5e7eb';
+    const labelBg = isLight ? 'rgba(255,255,255,0.82)' : 'rgba(11,13,18,0.78)';
+
+    // Draw edges
+    for (const e of simEdges) {
+      const a = e.source, b = e.target;
+      if (!enabledGroups.has(a.group) || !enabledGroups.has(b.group)) continue;
+      const p1 = worldToScreen(a.x, a.y, w, h);
+      const p2 = worldToScreen(b.x, b.y, w, h);
+      const isHot = focusNode && (a === focusNode || b === focusNode);
+      ctx.beginPath();
+      ctx.moveTo(p1.x, p1.y);
+      ctx.lineTo(p2.x, p2.y);
+      if (isHot) {
+        ctx.strokeStyle = 'rgba(167, 139, 250, 0.82)';
+        ctx.lineWidth = 1.6;
+      } else {
+        ctx.strokeStyle = focusNode
+          ? (isLight ? 'rgba(100,116,139,0.08)' : 'rgba(148,163,184,0.07)')
+          : (isLight ? 'rgba(100,116,139,0.22)' : 'rgba(148,163,184,0.18)');
+        ctx.lineWidth = 1;
+      }
+      ctx.stroke();
+    }
+
+    // Draw nodes
+    const visible = simNodes.filter((n) => enabledGroups.has(n.group));
+    const labelsToDraw = [];
+
+    for (const n of visible) {
+      const p = worldToScreen(n.x, n.y, w, h);
+      if (p.x < -30 || p.x > w + 30 || p.y < -30 || p.y > h + 30) continue;
+
+      const matchesSearch = q && (n.label.toLowerCase().includes(q) || n.group.includes(q));
+      const isFocus = focusNode && (n === focusNode || focusNeighbors.has(n.id));
+      const dimmed = (focusNode && !isFocus) || (q && !matchesSearch);
+      const color = GROUP_COLORS[n.group] || GROUP_COLORS.other;
+      const rad = Math.max(3.2, n.r * Math.min(1.35, Math.max(0.75, cam.zoom * 0.95)));
+
+      ctx.save();
+      ctx.globalAlpha = dimmed ? 0.16 : 1;
+
+      if (n === focusNode || matchesSearch || n.group === 'hub') {
+        ctx.beginPath();
+        ctx.arc(p.x, p.y, rad + 4.5, 0, Math.PI * 2);
+        ctx.fillStyle = matchesSearch ? 'rgba(251,191,36,0.28)' : 'rgba(139,92,246,0.26)';
+        ctx.fill();
+      }
+
+      ctx.beginPath();
+      ctx.arc(p.x, p.y, rad, 0, Math.PI * 2);
+      ctx.fillStyle = matchesSearch ? '#fbbf24' : color;
+      ctx.fill();
+
+      if (n === selectedGraphNode || n === hoveredNode) {
+        ctx.strokeStyle = '#ffffff';
+        ctx.lineWidth = 1.8;
+        ctx.stroke();
+      }
+      ctx.restore();
+
+      const showLabel = n === hoveredNode || n === selectedGraphNode || matchesSearch
+        || (focusNode && isFocus)
+        || n.group === 'hub' || n.group === 'project'
+        || (cam.zoom >= 1.15 && !dimmed)
+        || (n.degree >= 4 && cam.zoom >= 0.75 && !dimmed);
+
+      if (showLabel) {
+        labelsToDraw.push({ n, x: p.x, y: p.y + rad + 11, priority: (n === hoveredNode || n === selectedGraphNode) ? 3 : (matchesSearch || n.group === 'hub' ? 2 : 1) });
+      }
+    }
+
+    // Draw crisp non-overlapping labels on top
+    labelsToDraw.sort((a, b) => b.priority - a.priority);
+    const placedBoxes = [];
+    ctx.font = '500 10.5px Inter, system-ui, sans-serif';
+    ctx.textAlign = 'center';
+    for (const item of labelsToDraw.slice(0, 65)) {
+      const txt = item.n.label.length > 26 ? item.n.label.slice(0, 25) + '…' : item.n.label;
+      const tw = ctx.measureText(txt).width + 8;
+      const bx = item.x - tw / 2;
+      const by = item.y - 10;
+      const bh = 14;
+      if (item.priority < 3 && placedBoxes.some((b) => bx < b.x + b.w && bx + tw > b.x && by < b.y + b.h && by + bh > b.y)) {
+        continue;
+      }
+      placedBoxes.push({ x: bx, y: by, w: tw, h: bh });
+      ctx.fillStyle = labelBg;
+      ctx.beginPath();
+      ctx.roundRect ? ctx.roundRect(bx, by, tw, bh, 4) : ctx.fillRect(bx, by, tw, bh);
+      ctx.fill();
+      ctx.fillStyle = labelFg;
+      ctx.fillText(txt, item.x, item.y);
+    }
+
+    const hud = document.getElementById('graphHud');
+    if (hud) {
+      const visEdges = simEdges.filter((e) => enabledGroups.has(e.source.group) && enabledGroups.has(e.target.group)).length;
+      hud.textContent = visible.length + ' nodes · ' + visEdges + ' links · ' + Math.round(cam.zoom * 100) + '% · scroll zoom, drag pan/nodes';
+    }
+  }
+
+  function startGraphLoop() {
+    if (rafId) cancelAnimationFrame(rafId);
+    function tick() {
+      if (activeTab !== 'graph') { rafId = null; return; }
+      if (simAlpha > 0.015 || dragNode) {
+        stepPhysics();
+        drawGraphFrame();
+        rafId = requestAnimationFrame(tick);
+      } else {
+        drawGraphFrame();
+        rafId = null;
+      }
+    }
+    rafId = requestAnimationFrame(tick);
+  }
+
+  function hitTestGraph(sx, sy, w, h) {
+    const world = screenToWorld(sx, sy, w, h);
+    let best = null, bestD = 16 / cam.zoom;
+    for (const n of simNodes) {
+      if (!enabledGroups.has(n.group)) continue;
+      const d = Math.hypot(n.x - world.x, n.y - world.y);
+      if (d < Math.max(bestD, n.r + 5 / cam.zoom)) { bestD = d; best = n; }
+    }
+    return best;
+  }
+
+  function renderGraphTab(root) {
+    root.className = 'flush';
+    const counts = {};
+    for (const n of simNodes) counts[n.group] = (counts[n.group] || 0) + 1;
+
+    const filterChips = Object.keys(GROUP_LABELS).map((g) => {
+      const off = enabledGroups.has(g) ? '' : ' off';
+      return '<span class="chip' + off + '" data-group="' + g + '" style="--c:' + GROUP_COLORS[g] + '"><span class="sw"></span>' + GROUP_LABELS[g] + ' (' + (counts[g] || 0) + ')</span>';
+    }).join('');
+
+    const canAttach = !!hostCapabilities.updateModelContext;
+    const inspectorHtml = selectedNote ? (
+      '<aside class="inspector">' +
+        '<div class="inspector-hdr">' +
+          '<div style="min-width:0"><div class="row-title">' + esc(selectedNote.title) + '</div><div class="row-sub">' + esc(selectedNote.relPath) + '</div></div>' +
+          '<button class="ghost sm" id="btnCloseIns">✕</button>' +
+        '</div>' +
+        '<div class="toolbar" style="padding:8px 12px;border-bottom:1px solid var(--border)">' +
+          (canAttach ? '<button class="primary sm" id="btnInsAttach">Attach to Prompt</button>' : '') +
+          '<button class="sm" id="btnInsEdit">' + (editingNote ? 'Preview' : 'Edit') + '</button>' +
+          '<button class="sm" id="btnInsObs">Obsidian</button>' +
+        '</div>' +
+        '<div class="inspector-body" id="insBody">' +
+          (editingNote
+            ? '<textarea id="insEditor" style="height:260px">' + esc(selectedNote.content) + '</textarea><div class="toolbar" style="margin-top:8px"><button class="primary sm" id="btnInsSave">Save Note</button></div>'
+            : '<div class="md">' + renderMarkdown(selectedNote.content) + '</div>') +
+        '</div>' +
+      '</aside>'
+    ) : '';
+
+    root.innerHTML =
+      '<div class="graph-shell">' +
+        '<div class="graph-bar">' +
+          '<div class="graph-filters">' + filterChips + '</div>' +
+          '<div class="toolbar">' +
+            '<input id="gSearch" placeholder="Highlight node..." value="' + esc(graphSearch) + '" style="width:165px;padding:5px 9px" />' +
+            '<button class="sm" id="btnFit">Fit</button>' +
+            '<button class="sm" id="btnRelayout">Re-layout</button>' +
+          '</div>' +
+        '</div>' +
+        '<div class="graph-stage">' +
+          '<div class="graph-canvas-wrap">' +
+            '<canvas id="graph"></canvas>' +
+            '<div id="graphTip" class="graph-hover-tip"></div>' +
+            '<div id="graphHud" class="graph-hud"></div>' +
+          '</div>' +
+          inspectorHtml +
+        '</div>' +
+      '</div>';
+
+    root.querySelectorAll('.chip').forEach((el) => {
+      el.onclick = () => {
+        const g = el.dataset.group;
+        if (enabledGroups.has(g)) enabledGroups.delete(g); else enabledGroups.add(g);
+        el.classList.toggle('off', !enabledGroups.has(g));
+        simAlpha = 0.25;
+        startGraphLoop();
+      };
+    });
+    root.querySelector('#gSearch').oninput = (e) => { graphSearch = e.target.value; drawGraphFrame(); };
+    root.querySelector('#btnFit').onclick = () => { fitGraphToView(); drawGraphFrame(); };
+    root.querySelector('#btnRelayout').onclick = () => { initGraphData(); fitGraphToView(); startGraphLoop(); };
+
+    if (selectedNote) {
+      root.querySelector('#btnCloseIns').onclick = () => { selectedNote = null; selectedGraphNode = null; editingNote = false; render(); };
+      const btnA = root.querySelector('#btnInsAttach');
+      if (btnA) btnA.onclick = () => attachNoteToPrompt(selectedNote.title, selectedNote.content);
+      root.querySelector('#btnInsEdit').onclick = () => { editingNote = !editingNote; render(); };
+      root.querySelector('#btnInsObs').onclick = async () => {
+        try { await callUiAction('open_obsidian', { notePath: selectedNote.relPath }); toast('Opened in Obsidian'); } catch (e) { toast(e.message); }
+      };
+      const btnSave = root.querySelector('#btnInsSave');
+      if (btnSave) {
+        btnSave.onclick = async () => {
+          try {
+            const nextTxt = root.querySelector('#insEditor').value;
+            selectedNote = await callUiAction('save_note', { notePath: selectedNote.relPath, content: nextTxt });
+            editingNote = false;
+            toast('Note saved to vault');
+            render();
+          } catch (e) { toast(e.message); }
+        };
+      }
+      wireWikilinks(root.querySelector('#insBody'));
+    }
+
+    const canvas = root.querySelector('#graph');
+    const tip = root.querySelector('#graphTip');
+
+    canvas.onwheel = (ev) => {
+      ev.preventDefault();
+      const rect = canvas.getBoundingClientRect();
+      const sx = ev.clientX - rect.left, sy = ev.clientY - rect.top;
+      const before = screenToWorld(sx, sy, rect.width, rect.height);
+      const factor = ev.deltaY < 0 ? 1.12 : 0.89;
+      cam.zoom = Math.max(0.25, Math.min(4.0, cam.zoom * factor));
+      cam.x = before.x - (sx - rect.width / 2) / cam.zoom;
+      cam.y = before.y - (sy - rect.height / 2) / cam.zoom;
+      drawGraphFrame();
+    };
+
+    canvas.onmousedown = (ev) => {
+      const rect = canvas.getBoundingClientRect();
+      const sx = ev.clientX - rect.left, sy = ev.clientY - rect.top;
+      pointerMoved = false;
+      const hit = hitTestGraph(sx, sy, rect.width, rect.height);
+      if (hit) {
+        dragNode = hit;
+        simAlpha = Math.max(simAlpha, 0.35);
+        startGraphLoop();
+      } else {
+        isPanning = true;
+        panStart = { x: ev.clientX, y: ev.clientY, cx: cam.x, cy: cam.y };
+      }
+    };
+
+    canvas.onmousemove = (ev) => {
+      const rect = canvas.getBoundingClientRect();
+      const sx = ev.clientX - rect.left, sy = ev.clientY - rect.top;
+      if (dragNode) {
+        pointerMoved = true;
+        const wPos = screenToWorld(sx, sy, rect.width, rect.height);
+        dragNode.x = wPos.x;
+        dragNode.y = wPos.y;
+        simAlpha = Math.max(simAlpha, 0.25);
+        drawGraphFrame();
+        return;
+      }
+      if (isPanning) {
+        pointerMoved = true;
+        cam.x = panStart.cx - (ev.clientX - panStart.x) / cam.zoom;
+        cam.y = panStart.cy - (ev.clientY - panStart.y) / cam.zoom;
+        drawGraphFrame();
+        return;
+      }
+      const hit = hitTestGraph(sx, sy, rect.width, rect.height);
+      if (hit !== hoveredNode) {
+        hoveredNode = hit;
+        canvas.style.cursor = hit ? 'pointer' : 'grab';
+        if (hit) {
+          tip.style.display = 'block';
+          tip.innerHTML =
+            '<div style="font-weight:600">' + esc(hit.label) + '</div>' +
+            '<div class="muted">' + esc(GROUP_LABELS[hit.group] || hit.group) + ' · ' + hit.degree + ' links · click to inspect</div>';
+        } else {
+          tip.style.display = 'none';
+        }
+        drawGraphFrame();
+      }
+    };
+
+    window.onmouseup = () => {
+      const clicked = (!pointerMoved && dragNode) ? dragNode : null;
+      dragNode = null;
+      isPanning = false;
+      if (clicked && clicked.path) {
+        selectedGraphNode = clicked;
+        openNotePreview(clicked.path, clicked.label, true);
+      }
+    };
+
+    requestAnimationFrame(() => { fitGraphToView(); startGraphLoop(); });
+  }
+
+  /* ==================== OVERVIEW ==================== */
   function renderOverview(root) {
+    root.className = '';
     const s = state.stats || {};
     const kiCount = (state.nativeKnowledgeItems || []).length;
+    const edgeCount = (state.graph && state.graph.edges ? state.graph.edges.length : 0);
     const hygiene = state.hygiene || {};
+
     root.innerHTML =
       '<div class="kpis">' +
-        '<div class="kpi"><div class="val">' + (s.memories || 0) + '</div><div class="lbl">Memories</div></div>' +
-        '<div class="kpi"><div class="val">' + (s.skills || 0) + '</div><div class="lbl">Skills</div></div>' +
-        '<div class="kpi"><div class="val">' + (s.projects || 0) + '</div><div class="lbl">Projects</div></div>' +
-        '<div class="kpi"><div class="val">' + (s.sessions || 0) + '</div><div class="lbl">Sessions</div></div>' +
-        '<div class="kpi"><div class="val">' + kiCount + '</div><div class="lbl">Native KIs</div></div>' +
+        '<div class="kpi" data-go="memories" style="--kcolor:#38bdf8"><div class="val">' + (s.memories || 0) + '</div><div class="lbl">Memories</div></div>' +
+        '<div class="kpi" data-go="graph" style="--kcolor:#10b981"><div class="val">' + (s.skills || 0) + '</div><div class="lbl">Skills</div></div>' +
+        '<div class="kpi" data-go="projects" style="--kcolor:#f59e0b"><div class="val">' + (s.projects || 0) + '</div><div class="lbl">Projects</div></div>' +
+        '<div class="kpi" data-go="graph" style="--kcolor:#ec4899"><div class="val">' + (s.sessions || 0) + '</div><div class="lbl">Sessions</div></div>' +
+        '<div class="kpi" data-go="graph" style="--kcolor:#a855f7"><div class="val">' + edgeCount + '</div><div class="lbl">Graph Links</div></div>' +
+        '<div class="kpi" data-go="hygiene" style="--kcolor:#c084fc"><div class="val">' + kiCount + '</div><div class="lbl">Native KIs</div></div>' +
+      '</div>' +
+      '<div class="toolbar">' +
+        '<button class="primary" id="ovOpenGraph">Explore Knowledge Graph</button>' +
+        '<button id="ovNewMem">+ Save Memory</button>' +
+        '<button id="ovAudit">Run Hygiene Audit</button>' +
       '</div>' +
       '<div class="grid-2">' +
-        '<div class="card"><h3>Recent Memories <span class="pill">' + (state.memories || []).length + '</span></h3><div class="list" id="ovMems"></div></div>' +
+        '<div class="card"><h3>Recent Memories <span class="pill accent">' + (state.memories || []).length + '</span></h3><div class="list" id="ovMems"></div></div>' +
         '<div class="card"><h3>Vault Hygiene & KI Bridge</h3>' +
           '<div class="list">' +
-            '<div class="row"><div class="row-main"><div class="row-title">Near-duplicates</div><div class="row-sub">Jaccard >= 72% across 00_Agente/Memorias</div></div><span class="pill ' + ((hygiene.duplicates || []).length ? 'warn' : 'ok') + '">' + (hygiene.duplicates || []).length + '</span></div>' +
-            '<div class="row"><div class="row-main"><div class="row-title">Stale orphans</div><div class="row-sub">Unlinked notes older than 120d</div></div><span class="pill">' + (hygiene.staleOrphans || []).length + '</span></div>' +
-            '<div class="row"><div class="row-main"><div class="row-title">Native KI overlaps</div><div class="row-sub">Across App / IDE / CLI knowledge dirs</div></div><span class="pill">' + (hygiene.nativeKiOverlaps || []).length + '</span></div>' +
+            '<div class="row clickable" id="ovHygDup"><div class="row-main"><div class="row-title">Near-duplicates</div><div class="row-sub">Jaccard >= 72% across 00_Agente/Memorias</div></div><span class="pill ' + ((hygiene.duplicates || []).length ? 'warn' : 'ok') + '">' + (hygiene.duplicates || []).length + '</span></div>' +
+            '<div class="row clickable" id="ovHygRef"><div class="row-main"><div class="row-title">Broken repo file refs</div><div class="row-sub">Workspace-scoped notes referencing deleted files</div></div><span class="pill ' + ((hygiene.brokenRefs || []).length ? 'warn' : 'ok') + '">' + (hygiene.brokenRefs || []).length + '</span></div>' +
+            '<div class="row clickable" id="ovHygOrph"><div class="row-main"><div class="row-title">Stale unlinked notes</div><div class="row-sub">Orphans older than 120 days</div></div><span class="pill">' + (hygiene.staleOrphans || []).length + '</span></div>' +
+            '<div class="row clickable" id="ovHygKi"><div class="row-main"><div class="row-title">Native KI overlaps</div><div class="row-sub">Cross-checked across App, IDE, and CLI</div></div><span class="pill">' + (hygiene.nativeKiOverlaps || []).length + '</span></div>' +
           '</div>' +
         '</div>' +
       '</div>';
 
+    root.querySelectorAll('.kpi').forEach((k) => {
+      k.onclick = () => { activeTab = k.dataset.go; updateTabButtons(); render(); };
+    });
+    root.querySelector('#ovOpenGraph').onclick = () => { activeTab = 'graph'; updateTabButtons(); render(); };
+    root.querySelector('#ovNewMem').onclick = () => { activeTab = 'memories'; updateTabButtons(); render(); const f = document.getElementById('newMemForm'); if (f) f.classList.remove('hidden'); };
+    root.querySelector('#ovAudit').onclick = async () => {
+      try { state = await callUiAction('consolidate', { dryRun: true }); updateBadges(); activeTab = 'hygiene'; updateTabButtons(); render(); toast('Hygiene audit complete'); } catch (e) { toast(e.message); }
+    };
+    ['#ovHygDup', '#ovHygRef', '#ovHygOrph', '#ovHygKi'].forEach((sel) => {
+      root.querySelector(sel).onclick = () => { activeTab = 'hygiene'; updateTabButtons(); render(); };
+    });
+
     const list = root.querySelector('#ovMems');
-    const mems = (state.memories || []).slice(0, 6);
-    if (!mems.length) {
-      list.innerHTML = '<div class="muted">No memories yet.</div>';
-      return;
-    }
+    const mems = (state.memories || []).slice(0, 7);
+    if (!mems.length) { list.innerHTML = '<div class="muted">No memories recorded yet.</div>'; return; }
     for (const m of mems) {
       const row = document.createElement('div');
-      row.className = 'row';
+      row.className = 'row clickable';
       row.innerHTML =
         '<div class="row-main"><div class="row-title">' + esc(m.title) + '</div><div class="row-sub">' + esc(m.summary || m.relPath) + '</div></div>' +
         (m.project ? '<span class="pill">' + esc(m.project) + '</span>' : '');
-      row.querySelector('.row-main').onclick = () => { activeTab = 'memories'; updateTabButtons(); openNotePreview(m.relPath, m.title); };
+      row.onclick = () => { activeTab = 'memories'; updateTabButtons(); openNotePreview(m.relPath, m.title); };
       list.appendChild(row);
     }
   }
 
+  /* ==================== SPLIT-PANE MEMORIES STUDIO ==================== */
   function renderMemories(root) {
+    root.className = 'flush';
     const canAttach = !!hostCapabilities.updateModelContext;
-    const filtered = (state.memories || []).filter((m) => {
+    const allMems = state.memories || [];
+    const projSet = [...new Set(allMems.map((m) => m.project).filter(Boolean))].sort();
+
+    const filtered = allMems.filter((m) => {
+      if (projectFilter && m.project !== projectFilter) return false;
       if (!searchQuery) return true;
       const q = searchQuery.toLowerCase();
-      return (m.title || '').toLowerCase().includes(q) || (m.summary || '').toLowerCase().includes(q) || (m.project || '').toLowerCase().includes(q);
+      return (m.title || '').toLowerCase().includes(q)
+        || (m.summary || '').toLowerCase().includes(q)
+        || (m.project || '').toLowerCase().includes(q)
+        || (m.tags || []).some((t) => t.toLowerCase().includes(q));
     });
+
+    const projOptions = '<option value="">All projects</option>' + projSet.map((p) =>
+      '<option value="' + esc(p) + '"' + (p === projectFilter ? ' selected' : '') + '>' + esc(p) + '</option>'
+    ).join('');
 
     root.innerHTML =
       '<div class="toolbar">' +
-        '<input id="memSearch" placeholder="Filter memories by title, summary, or project..." value="' + esc(searchQuery) + '" />' +
-        '<button id="btnToggleNew" class="primary">+ Memory</button>' +
+        '<input id="memSearch" placeholder="Search memories, tags, or projects..." value="' + esc(searchQuery) + '" style="flex:1;min-width:180px" />' +
+        '<select id="memProjFilter" style="width:170px">' + projOptions + '</select>' +
+        '<button id="btnToggleNew" class="primary">+ New Memory</button>' +
       '</div>' +
       '<div id="newMemForm" class="card hidden">' +
         '<h3>Save Technical Memory</h3>' +
-        '<div class="list">' +
-          '<input id="nmTitle" placeholder="Title (e.g. Postgres Pool Timeout Fix)" />' +
-          '<input id="nmProj" placeholder="Project (optional)" />' +
-          '<input id="nmSummary" placeholder="1-line summary" />' +
-          '<textarea id="nmContent" placeholder="Root cause & fix (Markdown, supports [[wikilinks]])"></textarea>' +
-          '<div class="toolbar"><button id="btnSaveMem" class="primary">Save to Vault</button><button id="btnCancelMem">Cancel</button></div>' +
+        '<div class="grid-2">' +
+          '<input id="nmTitle" placeholder="Title (e.g. SQLite WAL Concurrency Fix)" />' +
+          '<input id="nmProj" placeholder="Project (optional)" value="' + esc(projectFilter) + '" />' +
         '</div>' +
+        '<input id="nmSummary" placeholder="Concise 1-line summary" />' +
+        '<textarea id="nmContent" placeholder="Root cause & fix in Markdown (supports [[wikilinks]])"></textarea>' +
+        '<div class="toolbar"><button id="btnSaveMem" class="primary">Save to Vault</button><button id="btnCancelMem">Cancel</button></div>' +
       '</div>' +
-      (selectedNote ? (
-        '<div class="card">' +
-          '<h3><span>' + esc(selectedNote.title) + '</span><span class="hdr-actions">' +
-            (canAttach ? '<button id="btnAttach" class="primary">Attach to Prompt</button>' : '') +
-            '<button id="btnOpenObs">Open in Obsidian</button>' +
-            '<button id="btnClosePrev">Close</button>' +
-          '</span></h3>' +
-          '<div class="preview">' + esc(selectedNote.content) + '</div>' +
-        '</div>'
-      ) : '') +
-      '<div class="list" id="memList"></div>';
+      '<div class="split">' +
+        '<div class="pane-scroll" id="memList"></div>' +
+        '<div class="card" style="min-height:0;overflow:hidden;padding:0">' +
+          (selectedNote ? (
+            '<div class="inspector-hdr">' +
+              '<div style="min-width:0"><div class="row-title">' + esc(selectedNote.title) + '</div><div class="row-sub">' + esc(selectedNote.relPath) + '</div></div>' +
+              '<div class="hdr-actions">' +
+                (canAttach ? '<button id="btnAttach" class="primary sm">Attach to Prompt</button>' : '') +
+                '<button id="btnEditNote" class="sm">' + (editingNote ? 'Preview' : 'Edit') + '</button>' +
+                '<button id="btnOpenObs" class="sm">Open in Obsidian</button>' +
+              '</div>' +
+            '</div>' +
+            '<div class="inspector-body" id="memPreviewBody">' +
+              (editingNote
+                ? '<textarea id="memEditor" style="height:320px">' + esc(selectedNote.content) + '</textarea><div class="toolbar" style="margin-top:8px"><button class="primary sm" id="btnSaveEdit">Save Changes</button></div>'
+                : '<div class="md">' + renderMarkdown(selectedNote.content) + '</div>') +
+            '</div>'
+          ) : '<div class="empty-state">Select a memory on the left to read, edit, or attach it to your next prompt.</div>') +
+        '</div>' +
+      '</div>';
 
-    root.querySelector('#memSearch').oninput = (e) => { searchQuery = e.target.value; renderMemories(root); };
+    root.querySelector('#memSearch').oninput = (e) => { searchQuery = e.target.value; renderMemories(root); const inp = root.querySelector('#memSearch'); inp.focus(); inp.setSelectionRange(inp.value.length, inp.value.length); };
+    root.querySelector('#memProjFilter').onchange = (e) => { projectFilter = e.target.value; renderMemories(root); };
+
     const form = root.querySelector('#newMemForm');
     root.querySelector('#btnToggleNew').onclick = () => form.classList.toggle('hidden');
     root.querySelector('#btnCancelMem').onclick = () => form.classList.add('hidden');
@@ -403,7 +1152,9 @@ function getMcpAppHtml() {
           summary: root.querySelector('#nmSummary').value.trim() || title,
           content,
         });
-        toast('Memory saved');
+        updateBadges();
+        initGraphData();
+        toast('Memory saved to Obsidian vault');
         render();
       } catch (e) { toast(e.message); }
     };
@@ -411,70 +1162,95 @@ function getMcpAppHtml() {
     if (selectedNote) {
       const btnA = root.querySelector('#btnAttach');
       if (btnA) btnA.onclick = () => attachNoteToPrompt(selectedNote.title, selectedNote.content);
+      root.querySelector('#btnEditNote').onclick = () => { editingNote = !editingNote; render(); };
       root.querySelector('#btnOpenObs').onclick = async () => {
         try { await callUiAction('open_obsidian', { notePath: selectedNote.relPath }); toast('Opened in Obsidian'); } catch (e) { toast(e.message); }
       };
-      root.querySelector('#btnClosePrev').onclick = () => { selectedNote = null; render(); };
+      const btnSaveEdit = root.querySelector('#btnSaveEdit');
+      if (btnSaveEdit) {
+        btnSaveEdit.onclick = async () => {
+          try {
+            const nextTxt = root.querySelector('#memEditor').value;
+            selectedNote = await callUiAction('save_note', { notePath: selectedNote.relPath, content: nextTxt });
+            editingNote = false;
+            toast('Saved changes');
+            render();
+          } catch (e) { toast(e.message); }
+        };
+      }
+      wireWikilinks(root.querySelector('#memPreviewBody'));
     }
 
     const list = root.querySelector('#memList');
     if (!filtered.length) {
-      list.innerHTML = '<div class="muted">No matching memories.</div>';
+      list.innerHTML = '<div class="empty-state">No matching memories.</div>';
       return;
     }
-    for (const m of filtered.slice(0, 60)) {
+    for (const m of filtered.slice(0, 100)) {
+      const isSel = selectedNote && selectedNote.relPath === m.relPath;
       const row = document.createElement('div');
-      row.className = 'row';
+      row.className = 'row clickable' + (isSel ? ' selected' : '');
       row.innerHTML =
         '<div class="row-main"><div class="row-title">' + esc(m.title) + '</div><div class="row-sub">' + esc(m.summary || '') + '</div></div>' +
-        '<span class="pill">' + esc(m.updated || m.category || 'note') + '</span>';
-      row.querySelector('.row-main').onclick = () => openNotePreview(m.relPath, m.title);
+        '<span class="pill">' + esc(m.project || m.updated || 'note') + '</span>';
+      row.onclick = () => openNotePreview(m.relPath, m.title);
       list.appendChild(row);
     }
   }
 
+  /* ==================== PROJECTS & ANTIPATTERNS ==================== */
   function renderProjects(root) {
+    root.className = '';
     const projects = state.projects || [];
     root.innerHTML =
-      '<div class="card"><h3>Add Project Antipattern</h3>' +
+      '<div class="card"><h3>Add Project Antipattern & Team Knowledge Sync</h3>' +
         '<div class="toolbar">' +
-          '<input id="apProj" placeholder="Project name" style="max-width:180px" value="' + esc((projects[0] && projects[0].name) || '') + '" />' +
-          '<input id="apRule" placeholder="Forbidden pattern / rule..." />' +
-          '<button id="btnAddAp" class="primary">Add</button>' +
+          '<input id="apProj" placeholder="Project name" style="max-width:200px" value="' + esc((projects[0] && projects[0].name) || '') + '" />' +
+          '<input id="apRule" placeholder="Forbidden pattern or invariant..." style="flex:1;min-width:200px" />' +
+          '<button id="btnAddAp" class="primary">Add Antipattern</button>' +
+          '<button id="btnTeamSync">Sync Team (.agents/knowledge)</button>' +
         '</div>' +
       '</div>' +
-      '<div class="list" id="projList"></div>';
+      '<div class="grid-2" id="projList"></div>';
 
     root.querySelector('#btnAddAp').onclick = async () => {
       const project = root.querySelector('#apProj').value.trim();
       const rule = root.querySelector('#apRule').value.trim();
       if (!project || !rule) return toast('Project and rule required');
+      try { state = await callUiAction('add_antipattern', { project, rule }); updateBadges(); toast('Antipattern saved'); render(); } catch (e) { toast(e.message); }
+    };
+    root.querySelector('#btnTeamSync').onclick = async () => {
       try {
-        state = await callUiAction('add_antipattern', { project, rule });
-        toast('Antipattern saved');
+        const res = await callUiAction('team_sync', { project: root.querySelector('#apProj').value.trim() || undefined });
+        state = res;
+        const ts = res.lastTeamSync || {};
+        toast('Team sync: +' + (ts.exported || []).length + ' exported, +' + (ts.imported || []).length + ' imported');
         render();
       } catch (e) { toast(e.message); }
     };
 
     const list = root.querySelector('#projList');
-    if (!projects.length) {
-      list.innerHTML = '<div class="muted">No registered projects in 02_Proyectos/.</div>';
-      return;
-    }
+    if (!projects.length) { list.innerHTML = '<div class="muted">No registered projects in 02_Proyectos/.</div>'; return; }
     for (const p of projects) {
       const card = document.createElement('div');
       card.className = 'card';
       const aps = p.antipatterns || [];
       card.innerHTML =
-        '<h3><span>' + esc(p.name) + '</span><span class="pill">' + esc(p.stack || 'project') + '</span></h3>' +
+        '<h3><span>' + esc(p.name) + '</span><span class="hdr-actions"><span class="pill accent">' + esc(p.stack || 'project') + '</span>' +
+          (p.relPath ? '<button class="sm" data-open="' + esc(p.relPath) + '">Blueprint</button>' : '') +
+        '</span></h3>' +
         (aps.length
-          ? '<div class="list">' + aps.slice(0, 5).map((a) => '<div class="row"><div class="row-sub">' + esc(a) + '</div></div>').join('') + '</div>'
-          : '<div class="muted">No antipatterns recorded.</div>');
+          ? '<div class="list">' + aps.slice(0, 6).map((a) => '<div class="row"><div class="row-sub" style="white-space:normal;color:var(--fg)">' + esc(a) + '</div></div>').join('') + '</div>'
+          : '<div class="muted">No antipatterns recorded yet.</div>');
+      const openBtn = card.querySelector('[data-open]');
+      if (openBtn) openBtn.onclick = () => openNotePreview(p.relPath, p.name + ' Architecture');
       list.appendChild(card);
     }
   }
 
+  /* ==================== HYGIENE ==================== */
   function renderHygiene(root) {
+    root.className = '';
     const h = state.hygiene || { duplicates: [], staleOrphans: [], brokenRefs: [], nativeKiOverlaps: [] };
     root.innerHTML =
       '<div class="toolbar">' +
@@ -482,165 +1258,83 @@ function getMcpAppHtml() {
         '<button id="btnArchive" class="danger"' + ((h.duplicates || []).length ? '' : ' disabled') + '>Safe Archive Duplicates (' + (h.duplicates || []).length + ')</button>' +
       '</div>' +
       '<div class="grid-2">' +
-        '<div class="card"><h3>Duplicate Candidates (' + (h.duplicates || []).length + ')</h3><div class="list" id="hyDups"></div></div>' +
-        '<div class="card"><h3>Native KI Overlaps (' + (h.nativeKiOverlaps || []).length + ')</h3><div class="list" id="hyKis"></div></div>' +
-      '</div>' +
-      '<div class="card"><h3>Stale Unlinked Notes (' + (h.staleOrphans || []).length + ')</h3><div class="list" id="hyOrph"></div></div>';
+        '<div class="card"><h3>Duplicate Candidates <span class="pill ' + ((h.duplicates || []).length ? 'warn' : 'ok') + '">' + (h.duplicates || []).length + '</span></h3><div class="list" id="hyDups"></div></div>' +
+        '<div class="card"><h3>Broken File References <span class="pill ' + ((h.brokenRefs || []).length ? 'warn' : 'ok') + '">' + (h.brokenRefs || []).length + '</span></h3><div class="list" id="hyRefs"></div></div>' +
+        '<div class="card"><h3>Native KI Overlaps <span class="pill">' + (h.nativeKiOverlaps || []).length + '</span></h3><div class="list" id="hyKis"></div></div>' +
+        '<div class="card"><h3>Stale Unlinked Notes <span class="pill">' + (h.staleOrphans || []).length + '</span></h3><div class="list" id="hyOrph"></div></div>' +
+      '</div>';
 
     root.querySelector('#btnAudit').onclick = async () => {
-      try { state = await callUiAction('consolidate', { dryRun: true }); toast('Audit complete'); render(); } catch (e) { toast(e.message); }
+      try { state = await callUiAction('consolidate', { dryRun: true }); updateBadges(); toast('Audit refreshed'); render(); } catch (e) { toast(e.message); }
     };
     root.querySelector('#btnArchive').onclick = async () => {
-      try { state = await callUiAction('consolidate', { dryRun: false, archive: true }); toast('Duplicates moved to 99_Archivo/Memorias/'); render(); } catch (e) { toast(e.message); }
+      try { state = await callUiAction('consolidate', { dryRun: false, archive: true }); updateBadges(); initGraphData(); toast('Duplicates archived to 99_Archivo/Memorias/'); render(); } catch (e) { toast(e.message); }
     };
 
     const dups = root.querySelector('#hyDups');
     dups.innerHTML = (h.duplicates || []).length
-      ? h.duplicates.map((d) => '<div class="row"><div class="row-main"><div class="row-title">' + esc(d.duplicate) + '</div><div class="row-sub">Keep: ' + esc(d.keep) + '</div></div><span class="pill warn">' + Math.round(d.similarity * 100) + '%</span></div>').join('')
-      : '<div class="muted">Clean — no duplicates detected.</div>';
+      ? h.duplicates.map((d) => '<div class="row clickable" data-note="' + esc(d.duplicatePath) + '"><div class="row-main"><div class="row-title">' + esc(d.duplicate) + '</div><div class="row-sub">Keep: ' + esc(d.keep) + '</div></div><span class="pill warn">' + Math.round(d.similarity * 100) + '%</span></div>').join('')
+      : '<div class="muted">Clean — no near-duplicates detected.</div>';
+
+    const refs = root.querySelector('#hyRefs');
+    refs.innerHTML = (h.brokenRefs || []).length
+      ? h.brokenRefs.map((b) => '<div class="row clickable" data-note="' + esc(b.relPath) + '"><div class="row-main"><div class="row-title">' + esc(b.title) + '</div><div class="row-sub">Missing: ' + esc((b.missingFiles || []).join(', ')) + '</div></div></div>').join('')
+      : '<div class="muted">Clean — all project file references exist.</div>';
 
     const kis = root.querySelector('#hyKis');
     kis.innerHTML = (h.nativeKiOverlaps || []).length
       ? h.nativeKiOverlaps.map((k) => '<div class="row"><div class="row-main"><div class="row-title">' + esc(k.vaultNote) + '</div><div class="row-sub">KI: ' + esc(k.nativeKi) + ' (' + esc(k.surface) + ')</div></div><span class="pill">' + Math.round(k.similarity * 100) + '%</span></div>').join('')
-      : '<div class="muted">No overlapping native KIs.</div>';
+      : '<div class="muted">No overlapping native Knowledge Items.</div>';
 
     const orph = root.querySelector('#hyOrph');
     orph.innerHTML = (h.staleOrphans || []).length
-      ? h.staleOrphans.slice(0, 15).map((o) => '<div class="row"><div class="row-main"><div class="row-title">' + esc(o.title) + '</div><div class="row-sub">' + esc(o.relPath) + '</div></div><span class="pill">' + esc(o.lastModified) + '</span></div>').join('')
-      : '<div class="muted">No stale orphan notes.</div>';
+      ? h.staleOrphans.slice(0, 15).map((o) => '<div class="row clickable" data-note="' + esc(o.relPath) + '"><div class="row-main"><div class="row-title">' + esc(o.title) + '</div><div class="row-sub">' + esc(o.relPath) + '</div></div><span class="pill">' + esc(o.lastModified) + '</span></div>').join('')
+      : '<div class="muted">No stale unlinked orphan notes.</div>';
+
+    root.querySelectorAll('[data-note]').forEach((el) => {
+      el.onclick = () => openNotePreview(el.dataset.note, el.querySelector('.row-title').textContent);
+    });
   }
 
+  /* ==================== SCOPE POOL ==================== */
   function renderScope(root) {
+    root.className = '';
     const sc = state.scope || {};
     const routes = sc.routes || [];
+    const triggers = sc.triggers || [];
     const poolSkills = sc.poolSkills || [];
     const poolPlugins = sc.poolPlugins || [];
+
     root.innerHTML =
       '<div class="kpis">' +
-        '<div class="kpi"><div class="val">' + routes.length + '</div><div class="lbl">Workspace Routes</div></div>' +
-        '<div class="kpi"><div class="val">' + poolSkills.length + '</div><div class="lbl">Pool Skills</div></div>' +
-        '<div class="kpi"><div class="val">' + poolPlugins.length + '</div><div class="lbl">Pool MCPs</div></div>' +
-        '<div class="kpi"><div class="val">' + (sc.triggers || []).length + '</div><div class="lbl">Intent Triggers</div></div>' +
+        '<div class="kpi" style="--kcolor:#8b5cf6"><div class="val">' + routes.length + '</div><div class="lbl">Workspace Routes</div></div>' +
+        '<div class="kpi" style="--kcolor:#10b981"><div class="val">' + poolSkills.length + '</div><div class="lbl">Pool Skills</div></div>' +
+        '<div class="kpi" style="--kcolor:#38bdf8"><div class="val">' + poolPlugins.length + '</div><div class="lbl">Pool MCPs</div></div>' +
+        '<div class="kpi" style="--kcolor:#f59e0b"><div class="val">' + triggers.length + '</div><div class="lbl">Intent Triggers</div></div>' +
       '</div>' +
-      '<div class="card"><h3>Scoped Folders</h3><div class="list">' +
-        (routes.length
-          ? routes.map((r) => '<div class="row"><div class="row-main"><div class="row-title">' + esc(r.id || (r.match && r.match[0]) || 'route') + '</div><div class="row-sub">' + esc((r.match || []).join(', ')) + '</div></div><span class="pill">' + ((r.mandatorySkills || []).length) + ' mandatory</span></div>').join('')
-          : '<div class="muted">No workspace scope routes configured.</div>') +
-      '</div></div>';
-  }
-
-  function layoutGraph() {
-    const g = state && state.graph ? state.graph : { nodes: [], edges: [] };
-    const nodes = (g.nodes || []).slice(0, 90);
-    const idSet = new Set(nodes.map((n) => n.id));
-    graphEdges = (g.edges || []).filter((e) => idSet.has(e.source) && idSet.has(e.target));
-
-    const W = 720, H = 360, cx = W / 2, cy = H / 2;
-    graphNodes = nodes.map((n, i) => {
-      const a = (i / Math.max(nodes.length, 1)) * Math.PI * 2;
-      const r = n.type === 'hub' ? 0 : 75 + (i % 3) * 55;
-      return Object.assign({}, n, { x: cx + Math.cos(a) * r, y: cy + Math.sin(a) * r, vx: 0, vy: 0 });
-    });
-
-    const idx = new Map(graphNodes.map((n) => [n.id, n]));
-    for (let iter = 0; iter < 45; iter++) {
-      for (let i = 0; i < graphNodes.length; i++) {
-        for (let j = i + 1; j < graphNodes.length; j++) {
-          const a = graphNodes[i], b = graphNodes[j];
-          const dx = b.x - a.x || 0.1, dy = b.y - a.y || 0.1;
-          const d2 = dx * dx + dy * dy + 16;
-          const f = 900 / d2;
-          a.vx -= dx * f; a.vy -= dy * f;
-          b.vx += dx * f; b.vy += dy * f;
-        }
-      }
-      for (const e of graphEdges) {
-        const a = idx.get(e.source), b = idx.get(e.target);
-        if (!a || !b) continue;
-        const dx = b.x - a.x, dy = b.y - a.y;
-        a.vx += dx * 0.015; a.vy += dy * 0.015;
-        b.vx -= dx * 0.015; b.vy -= dy * 0.015;
-      }
-      for (const n of graphNodes) {
-        n.vx = (n.vx + (cx - n.x) * 0.01) * 0.72;
-        n.vy = (n.vy + (cy - n.y) * 0.01) * 0.72;
-        n.x = Math.max(24, Math.min(W - 24, n.x + n.vx));
-        n.y = Math.max(24, Math.min(H - 24, n.y + n.vy));
-      }
-    }
-  }
-
-  function drawGraph() {
-    const canvas = document.getElementById('graph');
-    if (!canvas) return;
-    const dpr = window.devicePixelRatio || 1;
-    const rect = canvas.getBoundingClientRect();
-    const w = Math.max(300, rect.width || 680);
-    const h = 360;
-    canvas.width = w * dpr;
-    canvas.height = h * dpr;
-    const ctx = canvas.getContext('2d');
-    ctx.scale(dpr, dpr);
-    const sx = w / 720, sy = h / 360;
-    const colors = { hub: '#a78bfa', memory: '#38bdf8', skill: '#34d399', project: '#fbbf24', session: '#f472b6', other: '#94a3b8' };
-    const idx = new Map(graphNodes.map((n) => [n.id, n]));
-
-    ctx.clearRect(0, 0, w, h);
-    ctx.strokeStyle = 'rgba(148,163,184,0.22)';
-    ctx.lineWidth = 1;
-    for (const e of graphEdges) {
-      const a = idx.get(e.source), b = idx.get(e.target);
-      if (!a || !b) continue;
-      ctx.beginPath();
-      ctx.moveTo(a.x * sx, a.y * sy);
-      ctx.lineTo(b.x * sx, b.y * sy);
-      ctx.stroke();
-    }
-
-    const fg = getComputedStyle(document.documentElement).getPropertyValue('--fg').trim() || '#e6e8ef';
-    ctx.font = '10px system-ui, sans-serif';
-    for (const n of graphNodes) {
-      const x = n.x * sx, y = n.y * sy;
-      const r = n.type === 'hub' ? 8 : 5;
-      ctx.fillStyle = colors[n.type] || colors.other;
-      ctx.beginPath();
-      ctx.arc(x, y, r, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.fillStyle = fg;
-      ctx.fillText(String(n.label || n.id).slice(0, 22), x + r + 3, y + 3);
-    }
-  }
-
-  function renderGraphTab(root) {
-    root.innerHTML =
-      '<div class="card"><h3>Knowledge Graph <span class="pill">' + (graphNodes.length || ((state.graph && state.graph.nodes) || []).length) + ' nodes</span></h3>' +
-        '<canvas id="graph"></canvas>' +
-        '<div class="legend">' +
-          '<span style="--c:#a78bfa">Hub</span>' +
-          '<span style="--c:#38bdf8">Memory</span>' +
-          '<span style="--c:#34d399">Skill</span>' +
-          '<span style="--c:#fbbf24">Project</span>' +
-          '<span style="--c:#f472b6">Session</span>' +
+      '<div class="grid-2">' +
+        '<div class="card"><h3>Scoped Workspaces</h3><div class="list">' +
+          (routes.length
+            ? routes.map((r) =>
+                '<div class="row"><div class="row-main"><div class="row-title">' + esc(r.id || (r.match && r.match[0]) || 'route') + '</div><div class="row-sub">' + esc((r.match || []).join(', ')) + '</div></div>' +
+                (r.enforceSkillRead ? '<span class="pill warn">gate ON</span>' : '<span class="pill">' + ((r.mandatorySkills || []).length) + ' skills</span>') + '</div>'
+              ).join('')
+            : '<div class="muted">No folder routes configured yet.</div>') +
+        '</div></div>' +
+        '<div class="card"><h3>Intent Triggers & Zero-Token Pool</h3>' +
+          '<div class="list">' +
+            (triggers.length
+              ? triggers.map((t) => '<div class="row"><div class="row-main"><div class="row-title">' + esc(t.id) + '</div><div class="row-sub">Keywords: ' + esc((t.keywords || []).join(', ')) + '</div></div><span class="pill accent">' + esc((t.skills || []).join(', ')) + '</span></div>').join('')
+              : '<div class="muted">No dynamic intent triggers configured.</div>') +
+          '</div>' +
+          (poolSkills.length || poolPlugins.length
+            ? '<div class="toolbar" style="margin-top:6px">' +
+                poolSkills.map((s) => '<span class="pill ok">skill: ' + esc(s) + '</span>').join('') +
+                poolPlugins.map((p) => '<span class="pill accent">mcp: ' + esc(p) + '</span>').join('') +
+              '</div>'
+            : '') +
         '</div>' +
       '</div>';
-    layoutGraph();
-    requestAnimationFrame(drawGraph);
-    const canvas = root.querySelector('#graph');
-    canvas.onclick = (ev) => {
-      const rect = canvas.getBoundingClientRect();
-      const x = ((ev.clientX - rect.left) / rect.width) * 720;
-      const y = ((ev.clientY - rect.top) / rect.height) * 360;
-      let hit = null, best = 18;
-      for (const n of graphNodes) {
-        const d = Math.hypot(n.x - x, n.y - y);
-        if (d < best) { best = d; hit = n; }
-      }
-      if (hit && hit.path) {
-        activeTab = 'memories';
-        updateTabButtons();
-        openNotePreview(hit.path, hit.label || hit.id);
-      }
-    };
   }
 
   function updateTabButtons() {
@@ -652,7 +1346,7 @@ function getMcpAppHtml() {
   function render() {
     const root = document.getElementById('content');
     if (!state) {
-      root.innerHTML = '<div class="muted">Loading vault snapshot...</div>';
+      root.innerHTML = '<div class="empty-state">Loading Obsidian Brain snapshot...</div>';
       return;
     }
     if (activeTab === 'overview') renderOverview(root);
@@ -661,7 +1355,6 @@ function getMcpAppHtml() {
     else if (activeTab === 'projects') renderProjects(root);
     else if (activeTab === 'hygiene') renderHygiene(root);
     else if (activeTab === 'scope') renderScope(root);
-    notifySize();
   }
 
   document.querySelectorAll('#tabBar button').forEach((b) => {
@@ -669,11 +1362,13 @@ function getMcpAppHtml() {
   });
 
   document.getElementById('btnRefresh').onclick = async () => {
-    try { state = await callUiAction('refresh'); toast('Refreshed'); render(); } catch (e) { toast(e.message); }
+    try { state = await callUiAction('refresh'); updateBadges(); initGraphData(); toast('Refreshed'); render(); } catch (e) { toast(e.message); }
   };
   document.getElementById('btnSync').onclick = async () => {
-    try { state = await callUiAction('sync_now'); toast('Vault & KIs synced'); render(); } catch (e) { toast(e.message); }
+    try { state = await callUiAction('sync_now'); updateBadges(); initGraphData(); toast('Vault & KIs synced'); render(); } catch (e) { toast(e.message); }
   };
+
+  window.addEventListener('resize', () => { if (activeTab === 'graph') drawGraphFrame(); });
 
   async function boot() {
     try {
@@ -690,11 +1385,13 @@ function getMcpAppHtml() {
       if (!state) {
         try {
           state = await callUiAction('refresh');
+          updateBadges();
+          initGraphData();
           render();
         } catch (e) {}
       }
     } catch (e) {
-      document.getElementById('content').innerHTML = '<div class="muted">Standalone preview (no MCP Apps host detected).</div>';
+      document.getElementById('content').innerHTML = '<div class="empty-state">Standalone preview (no MCP Apps host detected).</div>';
     }
   }
 

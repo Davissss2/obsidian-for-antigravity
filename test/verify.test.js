@@ -169,6 +169,10 @@ async function main() {
   const pluginRes = pluginInstaller.installAntigravityPlugin(fakeVault);
   assert.strictEqual(pluginRes.status, 'ok');
   assert.deepStrictEqual(pluginRes.surfaces.sort(), ['app', 'cli', 'ide']);
+  const installedManifest = JSON.parse(fs.readFileSync(path.join(pluginRes.pluginDir, 'plugin.json'), 'utf8'));
+  assert.strictEqual(installedManifest.logo, 'assets/logo.svg', 'plugin.json must declare relative logo asset');
+  assert.strictEqual(installedManifest.displayName, 'Obsidian Brain');
+  assert.strictEqual(fs.existsSync(path.join(pluginRes.pluginDir, 'assets', 'logo.svg')), true, 'assets/logo.svg must be installed in plugin dir');
 
   // Verify all 19 model-visible canonical MCP tool schemas are installed (app-only tools excluded)
   const ideSchemasDir = path.join(fakeHome, '.gemini', 'antigravity-ide', 'mcp', 'antigravity-obsidian');
@@ -690,7 +694,14 @@ async function main() {
   assert.strictEqual(resList[0].mimeType, 'text/html;profile=mcp-app');
   const htmlContent = mcpResponses[13].result.contents[0].text;
   assert.ok(htmlContent.includes('ui/initialize') && htmlContent.includes('ui/update-model-context'));
-  assert.ok(mcpResponses[14].result.structuredContent && mcpResponses[14].result.structuredContent.graph && mcpResponses[14].result.structuredContent.hygiene);
+  // Syntax-verify embedded MCP App JS script so runtime never breaks with a blank frame
+  const scriptMatch = htmlContent.match(/<script>([\s\S]*?)<\/script>/);
+  assert.ok(scriptMatch && scriptMatch[1], 'MCP App HTML must contain inline script');
+  new Function(scriptMatch[1]);
+  const hubStruct = mcpResponses[14].result.structuredContent;
+  assert.ok(hubStruct && hubStruct.graph && hubStruct.hygiene);
+  assert.ok(hubStruct.graph.nodes.length > 0 && hubStruct.graph.edges.length > 0, 'hub graph must include real connected edges');
+  assert.ok(hubStruct.graph.nodes.some((n) => n.group === 'memory' && n.path && n.path.endsWith('.md')), 'hub graph nodes must preserve group and relPath');
   assert.ok(mcpResponses[15].result.structuredContent && mcpResponses[15].result.structuredContent.stats);
   const consolidateOut = JSON.parse(mcpResponses[16].result.content[0].text);
   assert.strictEqual(consolidateOut.status, 'ok');

@@ -5163,13 +5163,31 @@ function getGraphData(vaultPath) {
         }
       }
     }
+    // Also connect frontmatter project: "<name>" to its project node so clusters stay cohesive
+    const fmProj = item.content.match(/^project:\s*["']?([^"'\r\n]+)["']?/m);
+    if (fmProj && fmProj[1]) {
+      const pNode = nodeMap.get(fmProj[1].trim().toLowerCase());
+      if (pNode && pNode.id !== item.id) {
+        const key = item.id + '->' + pNode.id;
+        const revKey = pNode.id + '->' + item.id;
+        if (!linkSet.has(key) && !linkSet.has(revKey)) {
+          linkSet.add(key);
+          links.push({ source: item.id, target: pNode.id });
+        }
+      }
+    }
   }
 
-  // Link floating root items to Hub if hub exists
+  // Link floating root items & unlinked memories/skills to Hub so graph stays cohesive
   if (hubNode) {
+    const degree = new Map();
+    for (const l of links) {
+      degree.set(l.source, (degree.get(l.source) || 0) + 1);
+      degree.set(l.target, (degree.get(l.target) || 0) + 1);
+    }
     for (const node of nodes) {
       if (node.id === hubNode.id) continue;
-      if (node.group === 'soul' || node.group === 'project') {
+      if (node.group === 'soul' || node.group === 'project' || !degree.get(node.id)) {
         const key = hubNode.id + '->' + node.id;
         const revKey = node.id + '->' + hubNode.id;
         if (!linkSet.has(key) && !linkSet.has(revKey)) {

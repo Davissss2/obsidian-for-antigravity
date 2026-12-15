@@ -364,7 +364,7 @@ const TOOLS = [
     inputSchema: {
       type: 'object',
       properties: {
-        action: { type: 'string', enum: ['refresh', 'read_note', 'save_memory', 'add_antipattern', 'sync_now', 'consolidate', 'open_obsidian'] },
+        action: { type: 'string', enum: ['refresh', 'read_note', 'save_note', 'save_memory', 'add_antipattern', 'sync_now', 'team_sync', 'consolidate', 'open_obsidian'] },
         notePath: { type: 'string' },
         title: { type: 'string' },
         summary: { type: 'string' },
@@ -402,24 +402,36 @@ function buildHubSnapshot(vaultPath, workspacePath) {
   const routesCfg = workspaceRouter.loadRoutesConfig();
   const audit = workspaceRouter.auditGlobalScope();
 
+  const rawGraphNodes = (graph.nodes || []).slice(0, 260);
+  const rawGraphEdges = (graph.links || graph.edges || []).slice(0, 600);
+  const normalizedNodes = rawGraphNodes.map((n) => ({
+    id: n.id,
+    label: n.label || n.id,
+    type: n.group || n.type || 'other',
+    group: n.group || n.type || 'other',
+    path: n.relPath || n.path || '',
+    relPath: n.relPath || n.path || '',
+  }));
+
   return {
     version: PLUGIN_VERSION,
     vaultName: path.basename(vaultPath),
     vaultPath,
     stats,
-    memories: (manifest.memories || []).slice(0, 120).map((m) => ({
+    memories: (manifest.memories || []).slice(0, 150).map((m) => ({
       title: m.title,
       category: m.category,
       project: m.project || '',
       summary: m.summary || '',
+      tags: m.tags || [],
       relPath: m.relPath || '',
       updated: m.updated || '',
       links: m.links || [],
     })),
     projects,
     graph: {
-      nodes: (graph.nodes || []).slice(0, 120),
-      edges: (graph.edges || []).slice(0, 240),
+      nodes: normalizedNodes,
+      edges: rawGraphEdges,
     },
     hygiene: {
       scannedMemories: hygiene.scannedMemories,
@@ -1183,11 +1195,32 @@ async function executeTool(name, args = {}) {
           const found = findNoteInVault(vaultPath, args.notePath);
           if (!found) return { isError: true, content: [{ type: 'text', text: `Nota no encontrada: ${args.notePath}` }] };
           const relPath = path.relative(vaultPath, found).replace(/\\/g, '/');
-          const content = fs.readFileSync(found, 'utf8').slice(0, 12000);
+          const content = fs.readFileSync(found, 'utf8').slice(0, 18000);
           return {
             content: [{ type: 'text', text: content }],
             structuredContent: { title: path.basename(found, '.md'), relPath, content },
           };
+        }
+        if (action === 'save_note') {
+          const found = findNoteInVault(vaultPath, args.notePath);
+          if (!found || !isPathInsideVault(vaultPath, found)) {
+            return { isError: true, content: [{ type: 'text', text: `Ruta invalida para guardar: ${args.notePath}` }] };
+          }
+          if (typeof args.content !== 'string') {
+            return { isError: true, content: [{ type: 'text', text: 'Se requiere content.' }] };
+          }
+          fs.writeFileSync(found, args.content, 'utf8');
+          syncEngine.buildContextManifest(vaultPath);
+          const relPath = path.relative(vaultPath, found).replace(/\\/g, '/');
+          return {
+            content: [{ type: 'text', text: 'Nota guardada.' }],
+            structuredContent: { title: path.basename(found, '.md'), relPath, content: args.content },
+          };
+        }
+        if (action === 'team_sync') {
+          const res = syncEngine.syncTeamKnowledge(vaultPath, ws, { project: args.project });
+          const snapshot = buildHubSnapshot(vaultPath, ws);
+          return { content: [{ type: 'text', text: JSON.stringify(res) }], structuredContent: { ...snapshot, lastTeamSync: res } };
         }
         if (action === 'save_memory') {
           if (!args.title || !args.content) {

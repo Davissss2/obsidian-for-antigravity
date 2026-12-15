@@ -18,9 +18,10 @@ const stageRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'obsi-pack-'));
 const bundleDir = path.join(stageRoot, 'antigravity-obsidian');
 const scriptsDir = path.join(bundleDir, 'scripts');
 const rulesDir = path.join(bundleDir, 'rules');
+const assetsDir = path.join(bundleDir, 'assets');
 const skillDir = path.join(bundleDir, 'skills', 'antigravity-obsidian');
 
-for (const d of [bundleDir, scriptsDir, rulesDir, skillDir]) {
+for (const d of [bundleDir, scriptsDir, rulesDir, assetsDir, skillDir]) {
   fs.mkdirSync(d, { recursive: true });
 }
 
@@ -49,11 +50,22 @@ for (const [srcName, destName] of filesToCopy) {
   if (fs.existsSync(src)) fs.copyFileSync(src, path.join(scriptsDir, destName));
 }
 fs.copyFileSync(path.join(repoRoot, 'install-plugin.js'), path.join(bundleDir, 'install-plugin.js'));
+const srcLogo = path.join(repoRoot, 'media', 'icon.svg');
+if (fs.existsSync(srcLogo)) {
+  fs.copyFileSync(srcLogo, path.join(assetsDir, 'logo.svg'));
+}
 
 fs.writeFileSync(path.join(bundleDir, 'plugin.json'), JSON.stringify({
   name: 'antigravity-obsidian',
+  displayName: 'Obsidian Brain',
   version,
+  logo: 'assets/logo.svg',
   description: 'Obsidian Second Brain, Native Antigravity 2.0 MCP App UI, Multi-Surface KI Bridge, Graph Recall, Vault Hygiene & Scoped Skill/MCP Router.',
+  suggestedPrompts: [
+    'Open Obsidian Brain to inspect my knowledge graph and project memories',
+    'Audit my Obsidian vault hygiene for duplicate memories or broken references',
+    'Show project context, antipatterns, and recent sessions for this workspace',
+  ],
   author: pkg.author,
   repository: pkg.repository && pkg.repository.url ? pkg.repository.url : 'https://github.com/Davissss2/obsidian-for-antigravity',
   homepage: pkg.homepage,

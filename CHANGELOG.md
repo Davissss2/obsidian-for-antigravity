@@ -5,6 +5,15 @@ All notable changes to the **Obsidian for Antigravity** extension will be docume
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.13.1] - 2026-12-15
+
+### Fixed
+- **Plugin Logo & Display Identity (`media/icon.svg`, `src/plugin-installer.js`, `scripts/pack-plugin.js`)**: Bundled crisp vector `assets/logo.svg` into `~/.gemini/config/plugins/antigravity-obsidian/` and declared `"logo": "assets/logo.svg"`, `"displayName": "Obsidian Brain"`, and `suggestedPrompts` in `plugin.json` so Antigravity App 2.0 renders the custom Obsidian Brain icon instead of a generic puzzle placeholder.
+- **Knowledge Graph Edges, Node Groups & Physics (`src/mcp-server.js`, `src/sync-engine.js`, `src/mcp-app-ui.js`)**: Fixed `buildHubSnapshot` reading `graph.edges` instead of `graph.links` (which caused 0 edges, all-gray nodes, and nodes pushed to canvas walls), linked frontmatter `project:` notes to project hubs, and replaced static layout with a real Obsidian-grade interactive force-directed graph (wheel zoom, pan, node dragging, hover neighbor highlighting, toggleable group filters, live search highlight, and slide-in note inspector).
+
+### Improved
+- **Flagship Native Antigravity 2.0 MCP App Studio (`src/mcp-app-ui.js`, `src/mcp-server.js`)**: Added inline Obsidian Brain vector logo, removed harsh browser focus outlines, full-viewport split-pane Memories explorer with rendered Markdown + clickable `[[wikilinks]]`, inline note editing (`save_note`), and 1-click Team Knowledge Sync (`team_sync`) inside Projects.
+
 ## [1.13.0] - 2026-12-15
 
 ### Added
