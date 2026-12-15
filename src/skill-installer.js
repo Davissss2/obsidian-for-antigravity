@@ -130,12 +130,16 @@ function installMcpSchemas() {
     ? pathsInfo.mcpDirs
     : [path.join(os.homedir(), '.gemini', 'antigravity-ide', 'mcp')];
 
-  // Single source of truth: derive all 16 canonical schemas directly from mcp-server.js
+  // Single source of truth: derive all model-visible canonical schemas directly from mcp-server.js
   let schemas = {};
   try {
     const mcpServer = require('./mcp-server');
     if (Array.isArray(mcpServer.TOOLS) && mcpServer.TOOLS.length > 0) {
       for (const tool of mcpServer.TOOLS) {
+        const vis = tool._meta && tool._meta.ui && tool._meta.ui.visibility;
+        if (Array.isArray(vis) && vis.length > 0 && !vis.includes('model')) {
+          continue;
+        }
         schemas[tool.name] = {
           name: tool.name,
           description: tool.description,

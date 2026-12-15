@@ -41,6 +41,54 @@ function normalizePath(p) {
   return norm;
 }
 
+function normalizeSlug(s) {
+  return stripAccents(String(s || ''))
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '');
+}
+
+function trimWordBoundary(str, maxLen) {
+  const s = String(str || '').replace(/\s+/g, ' ').trim();
+  if (s.length <= maxLen) return s;
+  const cut = s.slice(0, maxLen);
+  const lastSpace = cut.lastIndexOf(' ');
+  const trimmed = lastSpace > Math.floor(maxLen * 0.55) ? cut.slice(0, lastSpace) : cut;
+  return trimmed.replace(/[\s,;:(/-]+$/, '') + '...';
+}
+
+function isNonProjectDir(dirPath) {
+  if (!dirPath) return true;
+  const norm = normalizePath(dirPath);
+  if (!norm || norm === '/' || /^[a-z]:$/i.test(norm)) return true;
+  const home = normalizePath(os.homedir());
+  const blocked = new Set([
+    home,
+    normalizePath(path.join(os.homedir(), 'Desktop')),
+    normalizePath(path.join(os.homedir(), 'Documents')),
+    normalizePath(path.join(os.homedir(), 'Downloads')),
+    normalizePath(os.tmpdir()),
+  ]);
+  return blocked.has(norm);
+}
+
+function stemFast(tok) {
+  if (!tok || tok.length < 4) return tok;
+  if (tok.endsWith('aciones') && tok.length > 8) return tok.slice(0, -5);
+  if (tok.endsWith('iciones') && tok.length > 8) return tok.slice(0, -5);
+  if (tok.endsWith('ciones') && tok.length > 7) return tok.slice(0, -4);
+  if (tok.endsWith('siones') && tok.length > 7) return tok.slice(0, -4);
+  if (tok.endsWith('amientos') && tok.length > 9) return tok.slice(0, -7);
+  if (tok.endsWith('imientos') && tok.length > 9) return tok.slice(0, -7);
+  if (tok.endsWith('idades') && tok.length > 7) return tok.slice(0, -5);
+  if (tok.endsWith('ando') || tok.endsWith('iendo')) return tok.length > 6 ? tok.slice(0, -4) : tok;
+  if (tok.endsWith('ing') && tok.length > 5) return tok.slice(0, -3);
+  if (tok.endsWith('ies') && tok.length > 4) return tok.slice(0, -3) + 'y';
+  if (tok.endsWith('es') && tok.length > 4 && !/(?:ss|us|is)$/.test(tok)) return tok.slice(0, -2);
+  if (tok.endsWith('ed') && tok.length > 4) return tok.slice(0, -2);
+  if (tok.endsWith('s') && tok.length > 3 && !/(?:ss|us|is|os)$/.test(tok)) return tok.slice(0, -1);
+  return tok;
+}
+
 function resolveVaultFast() {
   if (process.env.OBSIDIAN_VAULT_PATH && fs.existsSync(process.env.OBSIDIAN_VAULT_PATH)) {
     return process.env.OBSIDIAN_VAULT_PATH;
@@ -176,6 +224,10 @@ function resolveProjectForWorkspace(vaultPath, options = {}) {
   let archFile = null;
   const aliases = new Set();
 
+  if (!projectName && wsRoot && isNonProjectDir(wsRoot)) {
+    return { wsRoot, projectName: null, archFile: null, aliases: [] };
+  }
+
   if (wsRoot) {
     const base = path.basename(wsRoot);
     if (base) aliases.add(base.toLowerCase());
@@ -253,12 +305,22 @@ function resolveProjectForWorkspace(vaultPath, options = {}) {
   if (!projectName && wsRoot) projectName = path.basename(wsRoot);
   if (projectName) aliases.add(projectName.toLowerCase());
 
-  // Extract additional aliases from ARCHITECTURE.md (associated skills / project skills)
+  // Extract additional aliases from ARCHITECTURE.md (associated skills / project title / headings)
   if (archFile && fs.existsSync(archFile)) {
     try {
       const archTxt = fs.readFileSync(archFile, 'utf8');
       const fmProj = archTxt.match(/^project:\s*["']?([^"'\r\n]+)["']?/m);
       if (fmProj && fmProj[1].trim()) aliases.add(fmProj[1].trim().toLowerCase());
+      const fmTitle = archTxt.match(/^title:\s*["']?(?:Proyecto:\s*)?([^"'\r\n]+)["']?/m);
+      if (fmTitle && fmTitle[1].trim()) {
+        const cleanTitle = fmTitle[1].replace(/^Arquitectura\s*[—–-]\s*/i, '').trim();
+        if (cleanTitle.length >= 2 && cleanTitle.length <= 48) aliases.add(cleanTitle.toLowerCase());
+      }
+      const h1 = archTxt.match(/^#\s+(?:Proyecto:\s*|Arquitectura\s*[—–-]\s*)?([^\r\n]+)/m);
+      if (h1 && h1[1].trim()) {
+        const cleanH1 = h1[1].replace(/\s*\(.*\)\s*$/, '').trim();
+        if (cleanH1.length >= 2 && cleanH1.length <= 48) aliases.add(cleanH1.toLowerCase());
+      }
       const skillAssoc = archTxt.match(/\*\*Skill Asociada\*\*:\s*\[\[([^\]]+)\]\]/i);
       if (skillAssoc && skillAssoc[1].trim()) aliases.add(skillAssoc[1].trim().toLowerCase());
     } catch (e) {}
@@ -313,12 +375,23 @@ function parseMemoryFileFast(fp, fileName) {
       .replace(/[#*`_>~|]/g, ' ')
       .replace(/\s+/g, ' ')
       .trim();
+    const links = [];
+    const linkSeen = new Set();
+    const linkRe = /\[\[([^\]|#]+)(?:[|#][^\]]*)?\]\]/g;
+    let lm;
+    while ((lm = linkRe.exec(txt)) !== null) {
+      const target = lm[1].trim();
+      if (!target || target.startsWith('00 ') || linkSeen.has(target.toLowerCase())) continue;
+      linkSeen.add(target.toLowerCase());
+      links.push(target);
+    }
     return {
       title,
       category,
       project: project || undefined,
       summary: summary.slice(0, 180),
       tags,
+      links,
       bodyExcerpt: bodyClean.slice(0, 1200),
       relPath: `00_Agente/Memorias/${fileName}`,
       updated: stat.mtime.toISOString().split('T')[0],
@@ -386,9 +459,20 @@ function loadContextManifestFast(vaultPath) {
   return manifest;
 }
 
+function matchesAnyAlias(candidate, aliasSet, aliasSlugs) {
+  if (!candidate) return false;
+  const low = String(candidate).toLowerCase().trim();
+  if (!low) return false;
+  if (aliasSet.has(low)) return true;
+  const slug = normalizeSlug(low);
+  return slug.length >= 2 && aliasSlugs.has(slug);
+}
+
 function listProjectMemoriesFast(vaultPath, projectName, aliases = [], limit = 4) {
   if (!vaultPath || !projectName) return { total: 0, items: [] };
-  const aliasSet = new Set([projectName.toLowerCase(), ...(aliases || []).map((a) => String(a).toLowerCase())]);
+  const rawAliases = [projectName.toLowerCase(), ...(aliases || []).map((a) => String(a).toLowerCase())];
+  const aliasSet = new Set(rawAliases);
+  const aliasSlugs = new Set(rawAliases.map(normalizeSlug).filter((s) => s.length >= 2));
   const manifest = loadContextManifestFast(vaultPath);
   const matches = [];
 
@@ -397,7 +481,8 @@ function listProjectMemoriesFast(vaultPath, projectName, aliases = [], limit = 4
       if (!m || !m.title) continue;
       const mProj = (m.project || '').toLowerCase().trim();
       const mTags = Array.isArray(m.tags) ? m.tags.map((t) => String(t).toLowerCase()) : [];
-      const hit = (mProj && aliasSet.has(mProj)) || mTags.some((t) => aliasSet.has(t));
+      const hit = matchesAnyAlias(mProj, aliasSet, aliasSlugs)
+        || mTags.some((t) => matchesAnyAlias(t, aliasSet, aliasSlugs));
       if (hit) {
         matches.push({
           title: m.title,
@@ -417,7 +502,7 @@ function listProjectMemoriesFast(vaultPath, projectName, aliases = [], limit = 4
           const txt = fs.readFileSync(fp, 'utf8');
           const projM = txt.match(/^project:\s*["']?([^"'\r\n]+)["']?/m) || txt.match(/###\s*Proyecto:\s*\[\[([^\]]+)\]\]/i);
           const mProj = projM ? projM[1].trim().toLowerCase() : '';
-          if (!mProj || !aliasSet.has(mProj)) continue;
+          if (!matchesAnyAlias(mProj, aliasSet, aliasSlugs)) continue;
           const titleM = txt.match(/^title:\s*"([^"\r\n]+)"/m);
           const sumM = txt.match(/>\s*\[!(?:NOTE|ABSTRACT|INFO)\][^\r\n]*\r?\n>\s*([^\r\n]+)/i);
           const stat = fs.statSync(fp);
@@ -468,15 +553,31 @@ function recallMemoriesFast(vaultPath, queryText, options = {}) {
 
   const limit = Math.min(Math.max(Number(options.limit) || 2, 1), 4);
   const excludeSet = new Set((options.excludeTitles || []).map((t) => String(t).toLowerCase()));
-  const aliasSet = new Set([
+  const rawAliases = [
     ...(options.project ? [String(options.project).toLowerCase()] : []),
     ...((options.aliases || []).map((a) => String(a).toLowerCase())),
-  ]);
+  ];
+  const aliasSet = new Set(rawAliases);
+  const aliasSlugs = new Set(rawAliases.map(normalizeSlug).filter((s) => s.length >= 2));
 
-  const docs = manifest.memories.filter((m) => m && m.title && !excludeSet.has(String(m.title).toLowerCase()));
+  const corpus = [
+    ...(manifest.memories || []),
+    ...(options.includeBlueprints === false ? [] : (manifest.blueprints || [])),
+  ];
+  const docs = corpus.filter((m) => m && m.title && !excludeSet.has(String(m.title).toLowerCase()));
   if (docs.length === 0) return [];
 
-  // Build normalized searchable fields & document frequencies for IDF
+  // Build normalized searchable fields & stemmed query matchers
+  const queryMatchers = qTokens.map((tok) => {
+    const stem = stemFast(tok);
+    const escTok = tok.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const escStem = stem.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const re = stem.length >= 4
+      ? new RegExp(`(?:^|[^a-z0-9])(?:${escTok}|${escStem}[a-z0-9]{0,5})(?:$|[^a-z0-9])`)
+      : new RegExp(`(?:^|[^a-z0-9])${escTok}(?:$|[^a-z0-9])`);
+    return { tok, stem, re };
+  });
+
   const prepared = docs.map((m) => {
     const titleNorm = stripAccents(m.title || '').toLowerCase();
     const summaryNorm = stripAccents(m.summary || '').toLowerCase();
@@ -487,12 +588,12 @@ function recallMemoriesFast(vaultPath, queryText, options = {}) {
   });
 
   const df = new Map();
-  for (const tok of qTokens) {
+  for (const qm of queryMatchers) {
     let count = 0;
     for (const d of prepared) {
-      if (d.combined.includes(tok)) count++;
+      if (qm.re.test(d.combined)) count++;
     }
-    df.set(tok, count);
+    df.set(qm.tok, count);
   }
 
   const N = prepared.length;
@@ -501,20 +602,19 @@ function recallMemoriesFast(vaultPath, queryText, options = {}) {
     let score = 0;
     let matchedTerms = 0;
     let titleOrTagHits = 0;
+    let firstMatchedStem = '';
 
-    for (const tok of qTokens) {
-      const docFreq = df.get(tok) || 0;
+    for (const qm of queryMatchers) {
+      const docFreq = df.get(qm.tok) || 0;
       if (docFreq === 0) continue;
-      // Word-boundary check to prevent noisy substring matches (e.g., "ui" in "build")
-      const esc = tok.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-      const re = new RegExp(`(?:^|[^a-z0-9])${esc}(?:$|[^a-z0-9])`);
-      const inTitle = re.test(d.titleNorm);
-      const inTags = re.test(d.tagsNorm);
-      const inSummary = re.test(d.summaryNorm);
-      const inBody = !inTitle && !inTags && !inSummary ? re.test(d.bodyNorm) : d.bodyNorm.includes(tok);
+      const inTitle = qm.re.test(d.titleNorm);
+      const inTags = qm.re.test(d.tagsNorm);
+      const inSummary = qm.re.test(d.summaryNorm);
+      const inBody = qm.re.test(d.bodyNorm);
       if (!inTitle && !inTags && !inSummary && !inBody) continue;
 
       matchedTerms++;
+      if (!firstMatchedStem) firstMatchedStem = qm.stem;
       const idf = Math.log((N + 1) / (docFreq + 0.5)) + 1.0;
       let tfWeight = 0;
       if (inTitle) { tfWeight += 3.0; titleOrTagHits++; }
@@ -532,35 +632,114 @@ function recallMemoriesFast(vaultPath, queryText, options = {}) {
     if (!strongSingle && !strongMulti) continue;
 
     const mProj = (d.m.project || '').toLowerCase().trim();
-    const isSameProject = aliasSet.size > 0 && mProj && aliasSet.has(mProj);
+    const isSameProject = aliasSet.size > 0 && matchesAnyAlias(mProj, aliasSet, aliasSlugs);
     if (isSameProject) score *= 1.6;
+    if (d.m.updated) {
+      const ms = Date.parse(d.m.updated);
+      if (!Number.isNaN(ms)) {
+        const ageDays = (Date.now() - ms) / (24 * 60 * 60 * 1000);
+        if (ageDays <= 7) score *= 1.1;
+        else if (ageDays > 180) score *= 0.85;
+      }
+    }
     // Penalize unrelated project memories unless the match is very strong
     if (aliasSet.size > 0 && mProj && !isSameProject && score < 8.5) continue;
+
+    // Extract focused context snippet around matched term in bodyExcerpt
+    let snippet = '';
+    const rawBody = String(d.m.bodyExcerpt || '').replace(/\s+/g, ' ').trim();
+    if (rawBody && firstMatchedStem) {
+      const idxPos = d.bodyNorm.indexOf(firstMatchedStem);
+      if (idxPos !== -1) {
+        const start = Math.max(0, idxPos - 45);
+        const end = Math.min(rawBody.length, idxPos + 115);
+        snippet = (start > 0 ? '...' : '') + rawBody.slice(start, end).trim() + (end < rawBody.length ? '...' : '');
+      }
+    }
 
     scored.push({
       title: d.m.title,
       project: d.m.project || '',
       summary: (d.m.summary || '').replace(/\s+/g, ' ').trim(),
+      snippet,
       relPath: d.m.relPath || '',
+      links: Array.isArray(d.m.links) ? d.m.links : [],
       score: Math.round(score * 100) / 100,
     });
   }
 
+  // 1-hop [[wikilink]] graph expansion when we have a strong seed and spare slots
   scored.sort((a, b) => b.score - a.score);
-  return scored.slice(0, limit);
+  if (scored.length > 0 && scored.length < limit) {
+    const scoredTitles = new Set(scored.map((s) => s.title.toLowerCase()));
+    const byTitle = new Map();
+    const backlinks = new Map();
+    for (const d of prepared) {
+      const k = d.m.title.toLowerCase().trim();
+      byTitle.set(k, d.m);
+      for (const lnk of d.m.links || []) {
+        const tk = String(lnk || '').toLowerCase().trim();
+        if (!tk || tk === k) continue;
+        if (!backlinks.has(tk)) backlinks.set(tk, new Set());
+        backlinks.get(tk).add(k);
+      }
+    }
+
+    const seed = scored[0];
+    const seedKey = seed.title.toLowerCase().trim();
+    const neighborKeys = new Set([
+      ...(seed.links || []).map((l) => String(l || '').toLowerCase().trim()),
+      ...(backlinks.get(seedKey) || []),
+    ]);
+    for (const nk of neighborKeys) {
+      if (scored.length >= limit) break;
+      const nb = byTitle.get(nk);
+      if (!nb || scoredTitles.has(nb.title.toLowerCase())) continue;
+      const nbProj = (nb.project || '').toLowerCase().trim();
+      if (aliasSet.size > 0 && nbProj && !aliasSet.has(nbProj)) continue;
+      scoredTitles.add(nb.title.toLowerCase());
+      scored.push({
+        title: nb.title,
+        project: nb.project || '',
+        summary: (nb.summary || '').replace(/\s+/g, ' ').trim(),
+        relPath: nb.relPath || '',
+        viaGraph: seed.title,
+        score: Math.round(seed.score * 0.45 * 100) / 100,
+      });
+    }
+  }
+
+  scored.sort((a, b) => b.score - a.score);
+  return scored.slice(0, limit).map(({ links, ...rest }) => rest);
+}
+
+function cleanLegacySessionHeading(rawHeading, hasFilesSuffix = false) {
+  let s = String(rawHeading || '').replace(/\s+/g, ' ').trim();
+  // Strip broken unclosed parenthetical file tails left by older stop-checkpoint versions
+  s = s.replace(/\s*\([^)]*$/, '').trim();
+  if (hasFilesSuffix) {
+    // Avoid duplicating file lists when legacy heading already ends with (a.js, b.js)
+    s = s.replace(/\s*\([^()]*\.[a-z0-9]{1,6}(?:,\s*[^()]*)*\)\s*$/i, '').trim();
+  }
+  return trimWordBoundary(s, 110);
 }
 
 function findLatestSessionLine(vaultPath, projectName, aliases = []) {
   const sesDir = path.join(vaultPath, '03_Sesiones');
   if (!fs.existsSync(sesDir)) return null;
   try {
-    const aliasSet = new Set([projectName.toLowerCase(), ...(aliases || []).map((a) => String(a).toLowerCase())]);
+    const rawAliases = [projectName.toLowerCase(), ...(aliases || []).map((a) => String(a).toLowerCase())];
+    const aliasSet = new Set(rawAliases);
+    const aliasSlugs = new Set(rawAliases.map(normalizeSlug).filter((s) => s.length >= 2));
+
     const sesFiles = fs.readdirSync(sesDir)
       .filter((f) => f.endsWith('.md') && !f.startsWith('00'))
       .map((f) => {
         const fp = path.join(sesDir, f);
         const fLow = f.toLowerCase();
-        const nameMatch = [...aliasSet].some((a) => a.length >= 2 && fLow.includes(a));
+        const fSlug = normalizeSlug(f.replace(/^\d{4}-\d{2}-\d{2}\s*-\s*/, '').replace(/\.md$/, ''));
+        const nameMatch = [...aliasSet].some((a) => a.length >= 2 && fLow.includes(a))
+          || (fSlug.length >= 2 && aliasSlugs.has(fSlug));
         return { f, fp, mtime: fs.statSync(fp).mtimeMs, nameMatch };
       })
       .sort((a, b) => (b.nameMatch - a.nameMatch) || (b.mtime - a.mtime));
@@ -569,22 +748,28 @@ function findLatestSessionLine(vaultPath, projectName, aliases = []) {
       const c = fs.readFileSync(sf.fp, 'utf8');
       const mP = c.match(/^project:\s*["']?([^"'\r\n]+)["']?/m);
       const projVal = mP ? mP[1].trim().toLowerCase() : '';
-      const matchesProj = (projVal && aliasSet.has(projVal)) || sf.nameMatch;
+      const matchesProj = matchesAnyAlias(projVal, aliasSet, aliasSlugs) || sf.nameMatch;
       if (!matchesProj) continue;
 
-      // Pick the LAST milestone in the daily log (most recent work), not the first
-      const mRe = /##\s*\d{2}:\d{2}\s*[—–-]\s*([^\r\n]+)/g;
+      // Pick the LAST milestone in the daily log + its edited files bullet if present
+      const mRe = /##\s*\d{2}:\d{2}\s*[—–-]\s*([^\r\n]+)(?:\r?\n-\s*Archivos editados:\s*([^\r\n]+))?/g;
       let lastHit = null;
+      let lastFiles = '';
       let m;
       while ((m = mRe.exec(c)) !== null) {
         lastHit = m[1].trim();
+        lastFiles = m[2] ? m[2].replace(/`/g, '').trim() : '';
       }
       if (!lastHit) {
         const sumM = c.match(/^summary:\s*["']?([^"'\r\n]+)["']?/m);
         if (sumM) lastHit = sumM[1].trim();
       }
       if (lastHit) {
-        return `Ultima sesion (${sf.f.slice(0, 10)}): ${lastHit.slice(0, 140)}`;
+        const cleanHit = cleanLegacySessionHeading(lastHit, !!lastFiles);
+        const filesSuffix = lastFiles
+          ? ` [${lastFiles.split(',').map((x) => x.trim()).filter(Boolean).slice(0, 4).join(', ')}]`
+          : '';
+        return `Ultima sesion (${sf.f.slice(0, 10)}): ${cleanHit}${filesSuffix}`;
       }
       break;
     }
@@ -599,7 +784,9 @@ function getProjectContextSnapshotFast(vaultPath, options = {}) {
 
   if (!projectName) return { project: null, aliases: [], hasProjectData: false, text: '' };
 
-  const lines = [`[Obsidian Context: ${projectName}]`];
+  const header = `[Obsidian Context: ${projectName}]`;
+  // Priority-ordered optional lines so rules & antipatterns are never dropped or chopped mid-word
+  const prioritized = [];
   let hasProjectData = false;
 
   // 1. Stack (skip placeholder "General / No detectado")
@@ -610,42 +797,51 @@ function getProjectContextSnapshotFast(vaultPath, options = {}) {
       if (stackM) {
         const cleanStack = stackM[1].replace(/[`*]/g, '').trim();
         if (cleanStack && !/^general\s*\/\s*no detectado$/i.test(cleanStack)) {
-          lines.push(`Stack: ${cleanStack.slice(0, 100)}`);
+          prioritized.push({ priority: 1, line: `Stack: ${trimWordBoundary(cleanStack, 100)}` });
           hasProjectData = true;
         }
       }
     } catch (e) {}
   }
 
-  // 2. Last session checkpoint (most recent milestone)
-  const sesLine = findLatestSessionLine(vaultPath, projectName, aliases);
-  if (sesLine) {
-    lines.push(sesLine);
+  // 2. Active Antipatterns (highest operational priority)
+  const antipatterns = listProjectAntipatternsFast(vaultPath, projectName).slice(0, 4);
+  if (antipatterns.length > 0) {
+    prioritized.push({
+      priority: 2,
+      line: `Antipatrones: ${antipatterns.map((a) => trimWordBoundary(a, 105)).join(' | ')}`,
+    });
     hasProjectData = true;
   }
 
   // 3. Project mandatory rules from ARCHITECTURE.md
   const rules = listProjectRulesFast(vaultPath, projectName).slice(0, 3);
   if (rules.length > 0) {
-    lines.push(`Reglas: ${rules.map((r) => r.slice(0, 110)).join(' | ')}`);
+    prioritized.push({
+      priority: 3,
+      line: `Reglas: ${rules.map((r) => trimWordBoundary(r, 110)).join(' | ')}`,
+    });
     hasProjectData = true;
   }
 
-  // 4. Active Antipatterns (both bullet & numbered lists, max 4)
-  const antipatterns = listProjectAntipatternsFast(vaultPath, projectName).slice(0, 4);
-  if (antipatterns.length > 0) {
-    lines.push(`Antipatrones: ${antipatterns.map((a) => a.slice(0, 105)).join(' | ')}`);
+  // 4. Last session checkpoint (most recent milestone + edited files)
+  const sesLine = findLatestSessionLine(vaultPath, projectName, aliases);
+  if (sesLine) {
+    prioritized.push({ priority: 4, line: sesLine });
     hasProjectData = true;
   }
 
-  // 5. Recent project memories from context-manifest.json (titles + concise summaries)
+  // 5. Recent project memories from context-manifest.json
   const mems = listProjectMemoriesFast(vaultPath, projectName, aliases, 4);
   if (mems.items.length > 0) {
     const formatted = mems.items.map((m) => {
-      const sum = m.summary ? ` — ${m.summary.slice(0, 75)}` : '';
-      return `${m.title.slice(0, 65)}${sum}`;
+      const sum = m.summary ? ` — ${trimWordBoundary(m.summary, 70)}` : '';
+      return `${trimWordBoundary(m.title, 60)}${sum}`;
     });
-    lines.push(`Memorias (${mems.total}, usar obsidian_peek): ${formatted.join(' | ')}`);
+    prioritized.push({
+      priority: 5,
+      line: `Memorias (${mems.total}, usar obsidian_peek): ${formatted.join(' | ')}`,
+    });
     hasProjectData = true;
   }
 
@@ -670,14 +866,28 @@ function getProjectContextSnapshotFast(vaultPath, options = {}) {
     } catch (e) {}
   }
   if (skillNames.size > 0) {
-    lines.push(`Skills del proyecto: ${[...skillNames].slice(0, 8).join(', ')}`);
+    prioritized.push({ priority: 6, line: `Skills del proyecto: ${[...skillNames].slice(0, 8).join(', ')}` });
     hasProjectData = true;
   }
 
-  let text = lines.join('\n');
-  if (text.length > maxChars) {
-    text = text.slice(0, maxChars - 3).trimEnd() + '...';
+  // Fit lines cleanly inside maxChars without cutting mid-word
+  const lines = [header];
+  let totalLen = header.length;
+  for (const item of prioritized) {
+    const needed = 1 + item.line.length;
+    if (totalLen + needed <= maxChars) {
+      lines.push(item.line);
+      totalLen += needed;
+    } else {
+      const remaining = maxChars - totalLen - 1;
+      if (remaining >= 45) {
+        lines.push(trimWordBoundary(item.line, remaining));
+        totalLen = maxChars;
+      }
+    }
   }
+
+  const text = lines.join('\n');
 
   return {
     project: projectName,
@@ -691,6 +901,10 @@ module.exports = {
   resolveVaultFast,
   resolveWorkspaceRoot,
   resolveProjectForWorkspace,
+  isNonProjectDir,
+  normalizeSlug,
+  stemFast,
+  trimWordBoundary,
   listProjectAntipatternsFast,
   listProjectRulesFast,
   listProjectMemoriesFast,

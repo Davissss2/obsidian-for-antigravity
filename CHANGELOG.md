@@ -5,6 +5,20 @@ All notable changes to the **Obsidian for Antigravity** extension will be docume
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.13.0] - 2026-12-15
+
+### Added
+- **Native Antigravity 2.0 MCP App (`src/mcp-app-ui.js`, `ui://obsidian/hub.html`)**: Exposes `resources/list` + `resources/read` (`text/html;profile=mcp-app`) and `obsidian_hub_ui` entrypoints (`aux_pane` + `global`) plus app-only `obsidian_ui_action` (`visibility: ["app"]`) for interactive graph visualization, memory explorer/creation, project antipatterns, vault hygiene, scope pool inspection, and 1-click "Attach to Prompt" (`ui/update-model-context`) natively inside Antigravity App 2.0.
+- **Multi-Surface Incremental Knowledge Item Bridge & Team Sync (`src/ki-bridge.js`)**: Scans native Antigravity Knowledge Items across `app`, `ide`, and `cli` surfaces, updates changed KIs incrementally by SHA-256 hash (`ki_hash`) while preserving `## Notas Humanas` / `## Human Notes`, preserves `created_at` on opt-in export, and adds Git-friendly `.agents/knowledge/` team sync (`obsidian_sync_all(syncTeam: true)` / `node src/cli.js team-sync`).
+- **1-Hop `[[wikilink]]` Graph Recall & Recency Weighting (`src/sync-engine.js`, `src/project-context-fast.js`)**: Indexes note wikilinks in `context-manifest.json` and expands high-confidence BM25 seeds by 1 graph hop (outgoing links + backlinks) with gentle recency weighting so connected fixes surface even when query terminology differs.
+- **Vault Consolidation & Hygiene Engine (`src/vault-hygiene.js`, `obsidian_consolidate`, `npm run consolidate`)**: Detects near-duplicate memories (Jaccard similarity), broken workspace file references, stale unlinked orphans, and overlaps with native Antigravity KIs, with safe archival to `99_Archivo/Memorias/`.
+- **Single-Source Dynamic Versioning (`src/version.js`)**: Resolves plugin/MCP version dynamically from `package.json` / `plugin.json`, eliminating hardcoded version drift in `src/mcp-server.js` and `src/plugin-installer.js`.
+- **VS Code Command Palette Actions (`extension.js`, `package.json`)**: Added `Obsidian: Audit & Consolidate Vault Hygiene` and `Obsidian: Sync Team Knowledge (.agents/knowledge)`.
+
+### Fixed
+- **Context & Recall Precision (`src/project-context-fast.js`, `src/intent-trigger-hook.js`)**: Added ES/EN stemming in `recallMemoriesFast` (fixes missed plurals/inflections like `sesiones`/`sesion` and `errores`/`error`), focused body snippet injection + `[via [[Seed]]]` graph tags, blueprint recall, normalized project slug/alias matching (`Recodul ERP` / `crm`, `Antigravity Account` / `antigravity-account`), priority-budgeted `SessionStart` without mid-word truncation, and non-project home/root directory guards (`isNonProjectDir`).
+- **Clean, Zero-Duplicate Auto-Checkpoints (`src/stop-checkpoint-hook.js`)**: Stops truncating filenames inside headings (`(arch_roof_ornament`), replaces vague prompts (`Arreglalo`, `Vale`) with the agent's concise final turn summary from `transcript.jsonl`, logs relative workspace paths, ignores home/vault/hidden `.gemini` edits, and deduplicates repeated same-day milestones by merging edited files in place.
+
 ## [1.12.1] - 2026-12-09
 
 ### Added

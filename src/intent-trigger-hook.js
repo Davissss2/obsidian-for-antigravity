@@ -112,7 +112,7 @@ async function main() {
     } catch (e) {}
     const skipObsidianCtx = !!(route && route.matched && route.obsidianContext === false);
 
-    if (!skipObsidianCtx && prompt.length >= 10) {
+    if (!skipObsidianCtx && prompt.length >= 6) {
       const vaultPath = fastCtx.resolveVaultFast();
       if (vaultPath) {
         const projInfo = fastCtx.resolveProjectForWorkspace(vaultPath, { workspacePath });
@@ -127,8 +127,11 @@ async function main() {
           const memItems = [];
           for (const m of recalled) {
             state.recalledMemories.push(m.title);
-            const sum = m.summary ? `: ${m.summary.slice(0, 110)}` : '';
-            memItems.push(`[[${m.title}]]${sum}`);
+            const detail = m.snippet && m.snippet.length >= 20
+              ? m.snippet.slice(0, 130)
+              : (m.summary ? m.summary.slice(0, 120) : '');
+            const viaTag = m.viaGraph ? ` [via [[${m.viaGraph}]]]` : '';
+            memItems.push(`[[${m.title}]]${viaTag}${detail ? `: ${detail}` : ''}`);
           }
           lines.push(`[Obsidian Memory Recall] ${memItems.join(' | ')} (usa obsidian_peek para detalle)`);
         }

@@ -170,16 +170,17 @@ async function main() {
   assert.strictEqual(pluginRes.status, 'ok');
   assert.deepStrictEqual(pluginRes.surfaces.sort(), ['app', 'cli', 'ide']);
 
-  // Verify all 17 canonical MCP tool schemas are installed
+  // Verify all 19 model-visible canonical MCP tool schemas are installed (app-only tools excluded)
   const ideSchemasDir = path.join(fakeHome, '.gemini', 'antigravity-ide', 'mcp', 'antigravity-obsidian');
   const installedSchemas = fs.readdirSync(ideSchemasDir).filter((f) => f.endsWith('.json'));
-  assert.strictEqual(installedSchemas.length, 17, `expected 17 MCP schemas, got ${installedSchemas.length}`);
+  assert.strictEqual(installedSchemas.length, 19, `expected 19 model-visible MCP schemas, got ${installedSchemas.length}`);
+  assert.strictEqual(installedSchemas.includes('obsidian_ui_action.json'), false, 'app-only MCP tool must not be written to model schemas');
 
   // Verify standalone ZIP bundle installer layout (install-plugin.js beside scripts/ without src/)
   const fakeBundleDir = path.join(tmpRoot, 'zip-bundle');
   fs.mkdirSync(path.join(fakeBundleDir, 'scripts'), { recursive: true });
   fs.copyFileSync(path.join(repoRoot, 'install-plugin.js'), path.join(fakeBundleDir, 'install-plugin.js'));
-  for (const f of ['plugin-installer.js', 'skill-installer.js', 'vault-detector.js', 'sync-engine.js', 'mcp-server.js', 'tools-engine.js', 'project-context-fast.js', 'workspace-router.js', 'session-start-hook.js', 'intent-trigger-hook.js', 'skill-gate-hook.js', 'stop-checkpoint-hook.js']) {
+  for (const f of ['version.js', 'ki-bridge.js', 'vault-hygiene.js', 'mcp-app-ui.js', 'plugin-installer.js', 'skill-installer.js', 'vault-detector.js', 'sync-engine.js', 'mcp-server.js', 'tools-engine.js', 'project-context-fast.js', 'workspace-router.js', 'session-start-hook.js', 'intent-trigger-hook.js', 'skill-gate-hook.js', 'stop-checkpoint-hook.js']) {
     fs.copyFileSync(path.join(repoRoot, 'src', f), path.join(fakeBundleDir, 'scripts', f));
   }
   const bundleStatus = await runChild(path.join(fakeBundleDir, 'install-plugin.js'), '', fakeBundleDir);
@@ -437,14 +438,19 @@ async function main() {
   });
   assert.deepStrictEqual(JSON.parse(intentMemDedupe.out), {}, 'already-recalled memory must not repeat in same conversationId');
 
-  // 3d-bis. Stop hook automatic zero-spam session checkpointing
+  // 3d-bis. Stop hook automatic zero-spam session checkpointing (vague prompt -> agent summary + dedupe + home-dir guard)
   const stopTranscript = path.join(tmpRoot, 'stop-transcript.jsonl');
   fs.writeFileSync(stopTranscript, [
-    JSON.stringify({ step_index: 0, type: 'USER_INPUT', content: 'Arreglar timeout de SQLite' }),
+    JSON.stringify({ step_index: 0, type: 'USER_INPUT', content: 'Arreglalo y mejoralo' }),
     JSON.stringify({
       step_index: 1,
       type: 'PLANNER_RESPONSE',
-      tool_calls: [{ name: 'edit_file', args: { Path: JSON.stringify(path.join(fakeWs, 'db.js')) } }],
+      tool_calls: [{ name: 'edit_file', args: { Path: JSON.stringify(path.join(fakeWs, 'src', 'db.js')) } }],
+    }),
+    JSON.stringify({
+      step_index: 2,
+      type: 'PLANNER_RESPONSE',
+      content: '- Arreglado timeout SQLite WAL y pool de conexiones en src/db.js.',
     }),
   ].join('\n') + '\n', 'utf8');
   const stopOut = await runChild(path.join(pluginRes.pluginDir, 'scripts', 'stop-checkpoint-hook.js'), {
@@ -454,7 +460,7 @@ async function main() {
     workspacePaths: [fakeWs],
     cwd: fakeWs,
     transcriptPath: stopTranscript,
-    lastUserInput: 'Arreglar timeout de SQLite',
+    lastUserInput: 'Arreglalo y mejoralo',
   });
   assert.strictEqual(stopOut.code, 0);
   assert.deepStrictEqual(JSON.parse(stopOut.out), {}, 'Stop hook must always emit {} (never block)');
@@ -462,7 +468,22 @@ async function main() {
   const autoSesFile = path.join(fakeVault, '03_Sesiones', `${todayStr} - my-cool-app.md`);
   assert.ok(fs.existsSync(autoSesFile), 'Stop hook must write daily session checkpoint when turn edited files');
   const autoSesContent = fs.readFileSync(autoSesFile, 'utf8');
-  assert.ok(autoSesContent.includes('Arreglar timeout de SQLite') && autoSesContent.includes('`db.js`'));
+  assert.ok(autoSesContent.includes('Arreglado timeout SQLite WAL'), 'vague prompt must use concise agent summary from transcript');
+  assert.ok(autoSesContent.includes('`src/db.js`'), 'Stop hook must log clean relative workspace path');
+  assert.ok(!autoSesContent.includes('Arreglalo y mejoralo'), 'Stop hook must not persist vague filler prompts');
+
+  // Home directory must NEVER produce a bogus project session or context snapshot
+  const homeStopOut = await runChild(path.join(pluginRes.pluginDir, 'scripts', 'stop-checkpoint-hook.js'), {
+    conversationId: 'ci-stop-home',
+    terminationReason: 'NO_TOOL_CALL',
+    workspacePaths: [fakeHome],
+    cwd: fakeHome,
+    transcriptPath: stopTranscript,
+    lastUserInput: 'Arreglar algo',
+  });
+  assert.deepStrictEqual(JSON.parse(homeStopOut.out), {});
+  assert.strictEqual(fs.existsSync(path.join(fakeVault, '03_Sesiones', `${todayStr} - home.md`)), false, 'home dir must never create bogus session');
+  assert.strictEqual(fastCtxMod.resolveProjectForWorkspace(fakeVault, { workspacePath: fakeHome }).projectName, null, 'home dir must not resolve as project');
 
   // 3e. Stack auto-recommendation + hook state TTL cleanup
   const uiWs = path.join(tmpRoot, 'landing-next');
@@ -502,7 +523,96 @@ async function main() {
   assert.strictEqual(hookSilentOut.code, 0);
   assert.deepStrictEqual(JSON.parse(hookSilentOut.out), {});
 
-  // 4. Consolidated 17-tool MCP server from non-workspace CWD
+  // 3f. Multi-surface incremental KI bridge + preserved created_at + team sync
+  const ideKiDir = path.join(fakeHome, '.gemini', 'antigravity-ide', 'knowledge', 'native-ki-ide');
+  fs.mkdirSync(path.join(ideKiDir, 'artifacts'), { recursive: true });
+  fs.writeFileSync(path.join(ideKiDir, 'metadata.json'), JSON.stringify({
+    title: 'Native IDE Knowledge',
+    summary: 'Resumen v1 desde IDE',
+    created_at: '2026-01-10T10:00:00.000Z',
+    updated_at: '2026-01-10T10:00:00.000Z',
+  }), 'utf8');
+  fs.writeFileSync(path.join(ideKiDir, 'artifacts', 'overview.md'), 'Detalle inicial v1', 'utf8');
+  syncEngine.syncKnowledgeToVault(fakeVault);
+  const importedKiFile = path.join(fakeVault, '00_Agente', 'Memorias', 'Native IDE Knowledge.md');
+  assert.ok(fs.existsSync(importedKiFile), 'syncKnowledgeToVault must scan secondary surfaces like ide');
+  const kiRawV1 = fs.readFileSync(importedKiFile, 'utf8');
+  assert.ok(kiRawV1.includes('Resumen v1 desde IDE'));
+  // Add human notes and update KI in IDE surface -> incremental sync must update KI and keep human notes
+  fs.writeFileSync(importedKiFile, kiRawV1.replace('---\n*Conexiones del Grafo:*', '## Notas Humanas\nAnotacion manual valiosa\n\n---\n*Conexiones del Grafo:*'), 'utf8');
+  fs.writeFileSync(path.join(ideKiDir, 'metadata.json'), JSON.stringify({
+    title: 'Native IDE Knowledge',
+    summary: 'Resumen v2 actualizado',
+    created_at: '2026-01-10T10:00:00.000Z',
+    updated_at: '2026-02-15T12:00:00.000Z',
+  }), 'utf8');
+  syncEngine.syncKnowledgeToVault(fakeVault);
+  const kiRawV2 = fs.readFileSync(importedKiFile, 'utf8');
+  assert.ok(kiRawV2.includes('Resumen v2 actualizado'), 'incremental KI sync must refresh changed KI');
+  assert.ok(kiRawV2.includes('Anotacion manual valiosa'), 'incremental KI sync must preserve ## Notas Humanas');
+
+  // syncVaultToKnowledge must preserve created_at and skip native KI round-trip
+  syncEngine.syncVaultToKnowledge(fakeVault);
+  const exportedMetaPath = path.join(fakeHome, '.gemini', 'antigravity', 'knowledge', 'sqlite-wal-concurrency-fix', 'metadata.json');
+  assert.ok(fs.existsSync(exportedMetaPath));
+  const exportedMeta1 = JSON.parse(fs.readFileSync(exportedMetaPath, 'utf8'));
+  const savedCreatedAt = exportedMeta1.created_at;
+  syncEngine.syncVaultToKnowledge(fakeVault);
+  const exportedMeta2 = JSON.parse(fs.readFileSync(exportedMetaPath, 'utf8'));
+  assert.strictEqual(exportedMeta2.created_at, savedCreatedAt, 'syncVaultToKnowledge must preserve created_at');
+  assert.strictEqual(fs.existsSync(path.join(fakeHome, '.gemini', 'antigravity', 'knowledge', 'native-ki-ide')), false, 'native KIs must not round-trip into knowledgeDir');
+
+  // Team knowledge sync (.agents/knowledge/)
+  syncEngine.saveNewMemory(fakeVault, {
+    title: 'Team API Conventions',
+    summary: 'Versionar endpoints bajo /api/v1.',
+    content: 'Siempre usar prefijo /api/v1.',
+    project: 'my-cool-app',
+    tags: ['team', 'api'],
+  });
+  fs.mkdirSync(path.join(fakeWs, '.agents', 'knowledge'), { recursive: true });
+  fs.writeFileSync(path.join(fakeWs, '.agents', 'knowledge', 'Teammate Postgres Tip.md'), '# Postgres Pool\nUsar max 10 conexiones.\n', 'utf8');
+  const teamRes = syncEngine.syncTeamKnowledge(fakeVault, fakeWs, { project: 'my-cool-app' });
+  assert.ok(teamRes.exported.includes('ANTIPATTERNS.md') && teamRes.exported.includes('Team API Conventions.md'));
+  assert.ok(teamRes.imported.includes('Teammate Postgres Tip.md'));
+  assert.ok(fs.existsSync(path.join(fakeVault, '00_Agente', 'Memorias', 'Teammate Postgres Tip.md')));
+
+  // 3g. 1-hop [[wikilink]] graph recall + vault consolidation hygiene
+  // Link SQLite WAL Concurrency Fix -> [[JWT Key Rotation Guide]] where target has ZERO lexical overlap with "sqlite wal"
+  const sqliteNotePath = path.join(fakeVault, '00_Agente', 'Memorias', 'SQLite WAL Concurrency Fix.md');
+  fs.appendFileSync(sqliteNotePath, '\nVer tambien [[JWT Key Rotation Guide]]\n', 'utf8');
+  syncEngine.saveNewMemory(fakeVault, {
+    title: 'JWT Key Rotation Guide',
+    summary: 'Rotar claves criptograficas cada 30 dias sin downtime.',
+    content: 'Usar pares Ed25519 con ventana de gracia.\nRef rota: `src/removed-legacy-auth.js`.',
+    project: 'my-cool-app',
+    tags: ['auth'],
+  });
+  syncEngine.buildContextManifest(fakeVault);
+  const graphTriage = syncEngine.triageContext(fakeVault, 'sqlite wal concurrency', { project: 'my-cool-app', limit: 3 });
+  assert.ok(graphTriage.memories.some((m) => m.title === 'JWT Key Rotation Guide' && m.viaGraph === 'SQLite WAL Concurrency Fix'), 'triageContext must expand 1-hop wikilink neighbors');
+  const graphFastRecall = fastCtxMod.recallMemoriesFast(fakeVault, 'sqlite wal concurrency', { project: 'my-cool-app', limit: 3 });
+  assert.ok(graphFastRecall.some((m) => m.title === 'JWT Key Rotation Guide' && m.viaGraph === 'SQLite WAL Concurrency Fix'), 'recallMemoriesFast must expand 1-hop graph neighbors');
+  // Stemming + slug-normalized alias match check (Spanish plurals + spaced project alias)
+  const stemRecall = fastCtxMod.recallMemoriesFast(fakeVault, 'rotaciones criptograficas claves', { project: 'My Cool App', limit: 2 });
+  assert.ok(stemRecall.some((m) => m.title === 'JWT Key Rotation Guide' && m.snippet && m.snippet.length > 0), 'recallMemoriesFast must match Spanish stems and spaced project aliases with snippet');
+
+  // Consolidation: detect near-duplicate + broken workspace ref + safe archive
+  syncEngine.saveNewMemory(fakeVault, {
+    title: 'SQLite WAL Concurrency Fix Duplicate',
+    summary: 'Activar journal_mode WAL y busy_timeout 5000ms en SQLite.',
+    content: 'Copia corta.',
+    project: 'my-cool-app',
+    tags: ['sqlite', 'wal'],
+  });
+  const hyDry = syncEngine.consolidateVault(fakeVault, { dryRun: true, workspacePath: fakeWs, project: 'my-cool-app' });
+  assert.ok(hyDry.duplicates.length >= 1, 'consolidateVault dryRun must detect near-duplicate memory');
+  assert.ok(hyDry.brokenRefs.some((b) => b.missingFiles.includes('src/removed-legacy-auth.js')), 'consolidateVault must detect broken workspace file refs');
+  const hyApply = syncEngine.consolidateVault(fakeVault, { dryRun: false, archive: true, workspacePath: fakeWs, project: 'my-cool-app' });
+  assert.ok(hyApply.archived.length >= 1, 'consolidateVault archive must safely move duplicates to 99_Archivo/Memorias/');
+  assert.ok(fs.existsSync(path.join(fakeVault, '99_Archivo', 'Memorias')));
+
+  // 4. Consolidated MCP server + Native Antigravity 2.0 MCP App (ui://) from non-workspace CWD
   const mcpResponses = await new Promise((resolve, reject) => {
     const child = spawn(process.execPath, [path.join(pluginRes.pluginDir, 'scripts', 'mcp-server.js')], {
       cwd: tmpRoot,
@@ -511,6 +621,7 @@ async function main() {
     });
     const resMap = {};
     let buf = '';
+    let mcpTimeout = null;
     child.stdout.on('data', (chunk) => {
       buf += chunk.toString();
       const lines = buf.split('\n');
@@ -519,7 +630,8 @@ async function main() {
         if (!line.trim()) continue;
         const msg = JSON.parse(line);
         if (msg.id) resMap[msg.id] = msg;
-        if (Object.keys(resMap).length >= 11) {
+        if (Object.keys(resMap).length >= 16) {
+          clearTimeout(mcpTimeout);
           child.kill();
           resolve(resMap);
         }
@@ -538,14 +650,29 @@ async function main() {
       { jsonrpc: '2.0', id: 9, method: 'ping', params: {} },
       { jsonrpc: '2.0', id: 10, method: 'tools/call', params: { name: 'obsidian_learn', arguments: { habit: 'x'.repeat(2000) } } },
       { jsonrpc: '2.0', id: 11, method: 'tools/call', params: { name: 'obsidian_workspace_scope', arguments: { action: 'inspect', workspacePath: fakeWs } } },
+      { jsonrpc: '2.0', id: 12, method: 'resources/list', params: {} },
+      { jsonrpc: '2.0', id: 13, method: 'resources/read', params: { uri: 'ui://obsidian/hub.html' } },
+      { jsonrpc: '2.0', id: 14, method: 'tools/call', params: { name: 'obsidian_hub_ui', arguments: {} } },
+      { jsonrpc: '2.0', id: 15, method: 'tools/call', params: { name: 'obsidian_ui_action', arguments: { action: 'refresh' } } },
+      { jsonrpc: '2.0', id: 16, method: 'tools/call', params: { name: 'obsidian_consolidate', arguments: { dryRun: true, workspacePath: fakeWs } } },
     ];
     for (const r of reqs) child.stdin.write(JSON.stringify(r) + '\n');
-    setTimeout(() => { child.kill(); reject(new Error('MCP timeout')); }, 6000);
+    mcpTimeout = setTimeout(() => { child.kill(); reject(new Error('MCP timeout')); }, 6000);
   });
 
+  const pkgVersion = JSON.parse(fs.readFileSync(path.join(repoRoot, 'package.json'), 'utf8')).version;
+  assert.strictEqual(mcpResponses[1].result.serverInfo.version, pkgVersion, 'MCP initialize must report package version dynamically');
+  assert.ok(mcpResponses[1].result.capabilities.resources, 'MCP initialize must declare resources capability for MCP App');
+
   const tools = mcpResponses[2].result.tools;
-  assert.strictEqual(tools.length, 17);
-  assert.strictEqual(new Set(tools.map((t) => t.name)).size, 17);
+  assert.strictEqual(tools.length, 20);
+  assert.strictEqual(new Set(tools.map((t) => t.name)).size, 20);
+  const hubTool = tools.find((t) => t.name === 'obsidian_hub_ui');
+  assert.strictEqual(hubTool._meta.ui.resourceUri, 'ui://obsidian/hub.html');
+  assert.strictEqual(hubTool._meta['com.google.antigravity/ui'].entrypoints.length, 2);
+  const appOnlyTool = tools.find((t) => t.name === 'obsidian_ui_action');
+  assert.deepStrictEqual(appOnlyTool._meta.ui.visibility, ['app']);
+
   assert.ok(mcpResponses[3].result.content[0].text.includes('my-cool-app'));
   assert.ok(!mcpResponses[4].result.isError && mcpResponses[4].result.content[0].text.includes('PRAGMA journal_mode=WAL'));
   assert.ok(mcpResponses[5].result.content[0].text.includes('Sin notas'));
@@ -557,6 +684,16 @@ async function main() {
   const scopeInspect = JSON.parse(mcpResponses[11].result.content[0].text);
   assert.strictEqual(scopeInspect.route.matched, true);
   assert.ok(scopeInspect.route.mandatorySkills.includes('noisy-erp'));
+
+  const resList = mcpResponses[12].result.resources;
+  assert.strictEqual(resList[0].uri, 'ui://obsidian/hub.html');
+  assert.strictEqual(resList[0].mimeType, 'text/html;profile=mcp-app');
+  const htmlContent = mcpResponses[13].result.contents[0].text;
+  assert.ok(htmlContent.includes('ui/initialize') && htmlContent.includes('ui/update-model-context'));
+  assert.ok(mcpResponses[14].result.structuredContent && mcpResponses[14].result.structuredContent.graph && mcpResponses[14].result.structuredContent.hygiene);
+  assert.ok(mcpResponses[15].result.structuredContent && mcpResponses[15].result.structuredContent.stats);
+  const consolidateOut = JSON.parse(mcpResponses[16].result.content[0].text);
+  assert.strictEqual(consolidateOut.status, 'ok');
 
   console.log(JSON.stringify({
     status: 'PASS',

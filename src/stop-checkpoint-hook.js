@@ -17,6 +17,7 @@ const fastCtx = require('./project-context-fast');
 
 const EDIT_TOOL_RE = /^(?:edit_file|write_file|replace_file_content|multi_replace_file_content|mcp_agy-fast_fast_apply_edits)$/i;
 const MIN_CHECKPOINT_INTERVAL_MS = 10 * 60 * 1000;
+const VAGUE_PROMPT_RE = /^(?:vale|ok|si|hazlo|arregla(?:lo)?|mejora(?:lo)?|sigue|dale|aplica(?:lo)?|continua|perfecto|genial|listo|adelante|go|yes|do it|fix it|continue|proceed|y eso|arreglalo y mejoralo|hazlo ahora|porfa|gracias)[\s.,!?¡¿]*$/i;
 
 function emit(obj) {
   process.stdout.write(JSON.stringify(obj) + '\n');
@@ -54,14 +55,35 @@ function unquote(val) {
   return s;
 }
 
-function extractEditedFilesFromCall(tc, filesSet) {
+function formatRelFile(rawPath, wsRoot, vaultPath) {
+  const clean = String(rawPath || '').trim();
+  if (!clean) return null;
+  const resolved = path.isAbsolute(clean) ? path.resolve(clean) : (wsRoot ? path.resolve(wsRoot, clean) : path.resolve(clean));
+  const normRes = resolved.replace(/\\/g, '/').toLowerCase();
+  // Skip edits inside .gemini or inside the Obsidian Vault itself
+  if (normRes.includes('/.gemini/')) return null;
+  if (vaultPath) {
+    const normVault = path.resolve(vaultPath).replace(/\\/g, '/').toLowerCase();
+    if (normRes.startsWith(normVault + '/') || normRes === normVault) return null;
+  }
+  if (wsRoot) {
+    const rel = path.relative(wsRoot, resolved).replace(/\\/g, '/');
+    if (rel && !rel.startsWith('..') && !path.isAbsolute(rel)) {
+      return rel.length <= 42 ? rel : path.basename(resolved);
+    }
+  }
+  return path.basename(resolved);
+}
+
+function extractEditedFilesFromCall(tc, filesSet, wsRoot, vaultPath) {
   if (!tc || !tc.args || typeof tc.args !== 'object') return;
   const args = tc.args;
   for (const key of ['Path', 'path', 'TargetFile', 'targetFile', 'file_path']) {
     if (args[key]) {
       const v = unquote(String(args[key]));
       if (typeof v === 'string' && v.trim()) {
-        filesSet.add(path.basename(v.trim()));
+        const formatted = formatRelFile(v, wsRoot, vaultPath);
+        if (formatted) filesSet.add(formatted);
       }
     }
   }
@@ -70,15 +92,28 @@ function extractEditedFilesFromCall(tc, filesSet) {
     if (Array.isArray(edits)) {
       for (const e of edits) {
         if (e && typeof e.path === 'string' && e.path.trim()) {
-          filesSet.add(path.basename(e.path.trim()));
+          const formatted = formatRelFile(e.path, wsRoot, vaultPath);
+          if (formatted) filesSet.add(formatted);
         }
       }
     }
   }
 }
 
-function analyzeLatestTurn(transcriptPath, lastStepIdx) {
-  const result = { editedFiles: [], manualSessionSaved: false, maxStepIdx: lastStepIdx || 0 };
+function extractAgentSummaryFromEntry(ent) {
+  const raw = typeof ent.content === 'string'
+    ? ent.content
+    : (typeof ent.response === 'string' ? ent.response : '');
+  if (!raw || raw.trim().length < 12) return '';
+  const lines = raw.split(/\r?\n/)
+    .map((l) => l.replace(/^[-*•#>\d.)\s]+/, '').replace(/\[([^\]]+)\]\([^)]+\)/g, '$1').replace(/[`*]/g, '').trim())
+    .filter((l) => l.length >= 14 && !/^\{/.test(l));
+  if (lines.length === 0) return '';
+  return fastCtx.trimWordBoundary(lines[0], 105);
+}
+
+function analyzeLatestTurn(transcriptPath, lastStepIdx, wsRoot, vaultPath) {
+  const result = { editedFiles: [], manualSessionSaved: false, maxStepIdx: lastStepIdx || 0, agentSummary: '' };
   if (!transcriptPath || !fs.existsSync(transcriptPath)) return result;
 
   try {
@@ -119,8 +154,13 @@ function analyzeLatestTurn(transcriptPath, lastStepIdx) {
           result.manualSessionSaved = true;
         }
         if (EDIT_TOOL_RE.test(n)) {
-          extractEditedFilesFromCall(tc, filesSet);
+          extractEditedFilesFromCall(tc, filesSet, wsRoot, vaultPath);
         }
+      }
+
+      if (ent.type === 'PLANNER_RESPONSE' && (!ent.tool_calls || ent.tool_calls.length === 0)) {
+        const candidate = extractAgentSummaryFromEntry(ent);
+        if (candidate) result.agentSummary = candidate;
       }
     }
 
@@ -139,11 +179,10 @@ function appendAutoCheckpoint(vaultPath, projectName, summary, editedFiles) {
   const safeProj = String(projectName || 'General').replace(/[\\/:*?"<>|]/g, '-').trim();
   const filePath = path.join(sesDir, `${dateStr} - ${safeProj}.md`);
 
-  const cleanSum = String(summary || 'Cambios en workspace')
-    .replace(/[\r\n]+/g, ' ')
-    .replace(/["`]/g, "'")
-    .trim()
-    .slice(0, 110);
+  const cleanSum = fastCtx.trimWordBoundary(
+    String(summary || 'Cambios en workspace').replace(/[\r\n]+/g, ' ').replace(/["`]/g, "'"),
+    105
+  );
   const filesLine = editedFiles.length > 0 ? `- Archivos editados: ${editedFiles.map((f) => `\`${f}\``).join(', ')}` : '';
   const milestoneBlock = `\n## ${timeStr} — ${cleanSum}\n${filesLine}\n`;
 
@@ -153,6 +192,26 @@ function appendAutoCheckpoint(vaultPath, projectName, summary, editedFiles) {
     if (/^updated:\s*[^\r\n]+/m.test(existing)) {
       existing = existing.replace(/^updated:\s*[^\r\n]+/m, updatedLine);
     }
+
+    // Deduplicate consecutive identical milestone heading on the same day by merging edited files in place
+    const escapedSum = cleanSum.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const lastSameRe = new RegExp(`(##\\s*\\d{2}:\\d{2}\\s*[—–-]\\s*${escapedSum}\\r?\\n)(-\\s*Archivos editados:\\s*[^\\r\\n]+)?`, 'g');
+    let lastMatch = null;
+    let m;
+    while ((m = lastSameRe.exec(existing)) !== null) lastMatch = m;
+
+    if (lastMatch && lastMatch.index > existing.length - 450) {
+      const prevFiles = lastMatch[2]
+        ? lastMatch[2].replace(/^-\s*Archivos editados:\s*/i, '').split(',').map((s) => s.replace(/`/g, '').trim()).filter(Boolean)
+        : [];
+      const mergedFiles = [...new Set([...prevFiles, ...editedFiles])].slice(0, 10);
+      const mergedLine = mergedFiles.length > 0 ? `- Archivos editados: ${mergedFiles.map((f) => `\`${f}\``).join(', ')}` : '';
+      const replacement = `## ${timeStr} — ${cleanSum}\n${mergedLine}`;
+      existing = existing.slice(0, lastMatch.index) + replacement + existing.slice(lastMatch.index + lastMatch[0].length);
+      fs.writeFileSync(filePath, existing, 'utf8');
+      return filePath;
+    }
+
     const footerMarker = '\n---\n*Conexiones del Grafo:*';
     const footerIdx = existing.lastIndexOf(footerMarker);
     if (footerIdx !== -1) {
@@ -222,9 +281,15 @@ async function main() {
     const vaultPath = fastCtx.resolveVaultFast();
     if (!vaultPath) { emit({}); return; }
 
+    const projInfo = fastCtx.resolveProjectForWorkspace(vaultPath, { workspacePath });
+    if (!projInfo.projectName || fastCtx.isNonProjectDir(projInfo.wsRoot || workspacePath)) {
+      emit({});
+      return;
+    }
+
     const convId = payload.conversationId || 'default';
     const state = workspaceRouter.loadHookState(convId);
-    const turn = analyzeLatestTurn(payload.transcriptPath, state.lastCheckpointStepIdx || 0);
+    const turn = analyzeLatestTurn(payload.transcriptPath, state.lastCheckpointStepIdx || 0, projInfo.wsRoot, vaultPath);
 
     // Zero-spam gate: only record if workspace files were edited and no manual session save occurred
     if (turn.manualSessionSaved || turn.editedFiles.length === 0) {
@@ -240,12 +305,14 @@ async function main() {
       return;
     }
 
-    const projInfo = fastCtx.resolveProjectForWorkspace(vaultPath, { workspacePath });
-    const projectName = projInfo.projectName || path.basename(path.resolve(workspacePath));
-    const userPrompt = typeof payload.lastUserInput === 'string' ? payload.lastUserInput.trim() : '';
-    const summary = userPrompt
-      ? `${userPrompt.slice(0, 90)} (${turn.editedFiles.slice(0, 3).join(', ')})`
-      : `Edicion de ${turn.editedFiles.slice(0, 4).join(', ')}`;
+    const projectName = projInfo.projectName;
+    const userPrompt = typeof payload.lastUserInput === 'string' ? payload.lastUserInput.replace(/\s+/g, ' ').trim() : '';
+    const isVague = !userPrompt || userPrompt.length < 14 || VAGUE_PROMPT_RE.test(userPrompt);
+    const summary = turn.agentSummary && (isVague || userPrompt.length > 90)
+      ? turn.agentSummary
+      : (!isVague
+          ? fastCtx.trimWordBoundary(userPrompt, 95)
+          : `Edicion en ${turn.editedFiles.slice(0, 4).join(', ')}`);
 
     appendAutoCheckpoint(vaultPath, projectName, summary, turn.editedFiles);
 

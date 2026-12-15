@@ -4,6 +4,8 @@ const os = require('os');
 const crypto = require('crypto');
 const zlib = require('zlib');
 const { execFile } = require('child_process');
+const kiBridge = require('./ki-bridge');
+const vaultHygiene = require('./vault-hygiene');
 
 /**
  * Writes content to disk only when missing or content actually changed.
@@ -1867,136 +1869,37 @@ Total de skills activas sincronizadas: **${syncedSkills.length}**
 // -------------------------------------------------------------
 
 function syncKnowledgeToVault(vaultPath) {
-  ensureVaultStructure(vaultPath);
-  const { knowledgeDir } = getAntigravityPaths();
-  const memoriaFolder = path.join(vaultPath, '00_Agente', 'Memorias');
-  const syncedMemories = [];
+  return kiBridge.syncKnowledgeToVault(vaultPath, {
+    ensureVaultStructure,
+    getAntigravityPaths,
+    sanitizeFilename,
+    writeFileIfChanged,
+  });
+}
 
-  if (fs.existsSync(knowledgeDir)) {
-    const items = fs.readdirSync(knowledgeDir, { withFileTypes: true });
+function listNativeKnowledgeItems() {
+  return kiBridge.listNativeKnowledgeItems({ getAntigravityPaths });
+}
 
-    for (const item of items) {
-      if (!item.isDirectory()) continue;
-      const itemDir = path.join(knowledgeDir, item.name);
-      const metaFile = path.join(itemDir, 'metadata.json');
+function syncTeamKnowledge(vaultPath, workspacePath, options = {}) {
+  return kiBridge.syncTeamKnowledge(vaultPath, workspacePath, {
+    ensureVaultStructure,
+    resolveWorkspaceRoot,
+    sanitizeFilename,
+    listProjectAntipatterns,
+    writeFileIfChanged,
+    buildContextManifest,
+  }, options);
+}
 
-      if (fs.existsSync(metaFile)) {
-        try {
-          const meta = JSON.parse(fs.readFileSync(metaFile, 'utf8'));
-
-          // CRITICAL: Skip items that originated from the Obsidian Vault to prevent infinite nesting/duplication!
-          if (meta.source === 'obsidian-vault') {
-            continue;
-          }
-
-          const title = meta.title || item.name;
-          const summary = meta.summary || 'Sin resumen';
-          const safeTitle = sanitizeFilename(title);
-          const obsFile = path.join(memoriaFolder, `${safeTitle}.md`);
-
-          // If the file already exists in vault, do not re-create/corrupt it
-          if (fs.existsSync(obsFile)) {
-            syncedMemories.push({ title, path: obsFile, summary });
-            continue;
-          }
-
-          // Read artifacts if any, ensuring clean text without recursive frontmatter
-          let artifactsMd = '';
-          const artifactsDir = path.join(itemDir, 'artifacts');
-          if (fs.existsSync(artifactsDir)) {
-            const artFiles = fs.readdirSync(artifactsDir);
-            for (const af of artFiles) {
-              const afPath = path.join(artifactsDir, af);
-              if (fs.statSync(afPath).isFile() && (af.endsWith('.md') || af.endsWith('.txt'))) {
-                let artContent = fs.readFileSync(afPath, 'utf8');
-                // Strip nested frontmatter if already present
-                artContent = artContent.replace(/^---[\s\S]*?---\r?\n/, '').trim();
-                // Strip duplicate graph connections
-                artContent = artContent.replace(/---[\s\S]*\*Conexiones del Grafo:\*[\s\S]*$/, '').trim();
-                artifactsMd += `\n### Documento: ${af}\n\n${artContent}\n`;
-              }
-            }
-          }
-
-          const obsContent = `---
-title: "${title}"
-type: antigravity-memory
-category: knowledge-item
-origin_id: "${item.name}"
-tags:
-  - antigravity/memoria
-  - antigravity/knowledge-base
-created: ${meta.created_at || new Date().toISOString().split('T')[0]}
-updated: ${meta.updated_at || new Date().toISOString().split('T')[0]}
----
-
-# ${title}
-
-> [!ABSTRACT] **Resumen de Conocimiento**
-> ${summary}
-
-## Artefactos y Referencias Técnicas
-
-${artifactsMd || '*No se registraron artefactos adicionales.*'}
-
----
-*Conexiones del Grafo:* [[00 Antigravity Hub]] | [[00 Indice de Memoria]]
-`;
-
-          fs.writeFileSync(obsFile, obsContent, 'utf8');
-          syncedMemories.push({ title, path: obsFile, summary });
-        } catch (e) {
-          // ignore corrupted metadata
-        }
-      }
-    }
-  }
-
-  // Also include existing memories in vault
-  if (fs.existsSync(memoriaFolder)) {
-    const memFiles = fs.readdirSync(memoriaFolder).filter(f => f.endsWith('.md') && !f.startsWith('00'));
-    for (const f of memFiles) {
-      const fullPath = path.join(memoriaFolder, f);
-      const title = f.replace(/\.md$/, '');
-      if (!syncedMemories.some(m => m.title === title)) {
-        try {
-          const content = fs.readFileSync(fullPath, 'utf8');
-          const sumMatch = content.match(/>\s*\[!(?:NOTE|ABSTRACT|INFO)\][^\r\n]*\r?\n>\s*([^\r\n]+)/i);
-          const summary = sumMatch ? sumMatch[1].trim() : 'Sin resumen';
-          syncedMemories.push({ title, path: fullPath, summary });
-        } catch (e) {}
-      }
-    }
-  }
-
-  // Generate Memory Index Note
-  const indexFile = path.join(memoriaFolder, '00 Indice de Memoria.md');
-  let indexMd = `---
-title: "Indice de Memoria de Antigravity"
-type: antigravity-index
-tags:
-  - antigravity/indice
-  - antigravity/memoria
-updated: ${new Date().toISOString().split('T')[0]}
----
-
-# Banco de Memoria & Knowledge Items
-
-Total de memorias y bases de conocimiento registradas: **${syncedMemories.length}**
-
-| Memoria / Proyecto | Resumen | Enlace Obsidian |
-|---|---|---|
-`;
-
-  for (const m of syncedMemories) {
-    const cleanSum = String(m.summary || 'Sin resumen').replace(/\|/g, '/').replace(/\r?\n/g, ' ').slice(0, 120);
-    indexMd += `| **${m.title}** | ${cleanSum} | [[${sanitizeFilename(m.title)}]] |\n`;
-  }
-
-  indexMd += `\n---\n*Volver al:* [[00 Antigravity Hub]]\n`;
-  fs.writeFileSync(indexFile, indexMd, 'utf8');
-
-  return syncedMemories;
+function consolidateVault(vaultPath, options = {}) {
+  return vaultHygiene.consolidateVault(vaultPath, {
+    ensureVaultStructure,
+    tokenize,
+    buildContextManifest,
+    listNativeKnowledgeItems,
+    resolveWorkspaceRoot,
+  }, options);
 }
 
 // -------------------------------------------------------------
@@ -3543,119 +3446,11 @@ function getVaultStats(vaultPath) {
 // -------------------------------------------------------------
 
 function syncVaultToKnowledge(vaultPath) {
-  const { knowledgeDir } = getAntigravityPaths();
-  if (!fs.existsSync(knowledgeDir)) {
-    fs.mkdirSync(knowledgeDir, { recursive: true });
-  }
-
-  const memoriaDir = path.join(vaultPath, '00_Agente', 'Memorias');
-  const proyectosDir = path.join(vaultPath, '02_Proyectos');
-
-  function sanitizeId(name) {
-    return name.toLowerCase()
-      .normalize('NFD').replace(/[\u0300-\u036f]/g, '')
-      .replace(/[^a-z0-9_-]/g, '-')
-      .replace(/-+/g, '-')
-      .replace(/^-|-$/g, '');
-  }
-
-  function processFile(filePath) {
-    const content = fs.readFileSync(filePath, 'utf8');
-    const base = path.basename(filePath, '.md');
-    if (base.startsWith('00')) return;
-
-    const fmMatch = content.match(/^---\r?\n([\s\S]*?)\r?\n---/);
-    let title = base;
-    let summary = '';
-    let originId = null;
-    let body = content;
-
-    if (fmMatch) {
-      body = content.slice(fmMatch[0].length).trim();
-      const lines = fmMatch[1].split('\n');
-      for (const l of lines) {
-        const tm = l.match(/^title:\s*"?([^"\r\n]+)"?$/);
-        if (tm && tm[1]) title = tm[1].trim();
-        const om = l.match(/^origin_id:\s*"?([^"\r\n]+)"?$/);
-        if (om && om[1]) originId = om[1].trim();
-      }
-    }
-
-    const bqMatch = body.match(/>\s*\[!.*?\]\s*\*\*.*?\*\*\r?\n>\s*([^\r\n]+)/);
-    if (bqMatch && bqMatch[1]) {
-      summary = bqMatch[1].trim();
-    } else {
-      summary = body.replace(/#.*|\r?\n/g, ' ').slice(0, 220).trim() + '...';
-    }
-
-    const id = originId || sanitizeId(title) || sanitizeId(base);
-    const targetDir = path.join(knowledgeDir, id);
-    const artifactsDir = path.join(targetDir, 'artifacts');
-
-    if (!fs.existsSync(artifactsDir)) fs.mkdirSync(artifactsDir, { recursive: true });
-
-    const meta = {
-      title,
-      summary,
-      source: 'obsidian-vault',
-      created_at: new Date().toISOString(),
-      updated_at: new Date().toISOString(),
-      references: []
-    };
-
-    fs.writeFileSync(path.join(targetDir, 'metadata.json'), JSON.stringify(meta, null, 2), 'utf8');
-    fs.writeFileSync(path.join(artifactsDir, base + '.md'), content, 'utf8');
-  }
-
-  if (fs.existsSync(memoriaDir)) {
-    for (const f of fs.readdirSync(memoriaDir)) {
-      if (f.endsWith('.md')) processFile(path.join(memoriaDir, f));
-    }
-  }
-
-  // Clean legacy individual project knowledge items to avoid prompt token waste
-  try {
-    const items = fs.readdirSync(knowledgeDir, { withFileTypes: true });
-    for (const item of items) {
-      if (!item.isDirectory()) continue;
-      if (item.name.startsWith('proyecto-') && item.name !== 'proyectos-antigravity') {
-        const metaPath = path.join(knowledgeDir, item.name, 'metadata.json');
-        if (fs.existsSync(metaPath)) {
-          try {
-            const meta = JSON.parse(fs.readFileSync(metaPath, 'utf8'));
-            if (meta.source === 'obsidian-vault' || (meta.title && meta.title.startsWith('Proyecto:'))) {
-              fs.rmSync(path.join(knowledgeDir, item.name), { recursive: true, force: true });
-            }
-          } catch (e) {}
-        }
-      }
-    }
-  } catch (e) {}
-
-  // Export ONLY ONE single consolidated Knowledge Item for all projects: proyectos-antigravity
-  if (fs.existsSync(proyectosDir)) {
-    const indexResult = syncProjectsIndex(vaultPath);
-    const targetDir = path.join(knowledgeDir, 'proyectos-antigravity');
-    const artifactsDir = path.join(targetDir, 'artifacts');
-    if (!fs.existsSync(artifactsDir)) fs.mkdirSync(artifactsDir, { recursive: true });
-
-    let indexContent = '';
-    if (indexResult.indexPath && fs.existsSync(indexResult.indexPath)) {
-      indexContent = fs.readFileSync(indexResult.indexPath, 'utf8');
-    }
-
-    const meta = {
-      title: 'Proyectos Registrados — Antigravity',
-      summary: 'Registro consolidado de proyectos vinculados en Antigravity con ruta, stack tecnológico y skills asociadas.',
-      source: 'obsidian-vault',
-      created_at: new Date().toISOString(),
-      updated_at: new Date().toISOString(),
-      references: []
-    };
-
-    fs.writeFileSync(path.join(targetDir, 'metadata.json'), JSON.stringify(meta, null, 2), 'utf8');
-    fs.writeFileSync(path.join(artifactsDir, '00 Indice de Proyectos.md'), indexContent, 'utf8');
-  }
+  return kiBridge.syncVaultToKnowledge(vaultPath, {
+    getAntigravityPaths,
+    syncProjectsIndex,
+    writeFileIfChanged,
+  });
 }
 
 // -------------------------------------------------------------
@@ -3709,12 +3504,15 @@ function buildContextManifest(vaultPath) {
         const projMatch = txt.match(/^project:\s*"?([^"\r\n]+)"?/m) || txt.match(/###\s*Proyecto:\s*\[\[([^\]]+)\]\]/i);
         const memProject = projMatch ? projMatch[1].trim() : '';
 
+        const links = vaultHygiene.extractWikilinks(txt);
+
         memories.push({
           title,
           category,
           project: memProject || undefined,
           summary: summary.slice(0, 180),
           tags,
+          links,
           bodyExcerpt: bodyClean.slice(0, 1200),
           relPath: `00_Agente/Memorias/${f}`,
           updated: stat.mtime.toISOString().split('T')[0],
@@ -4039,6 +3837,16 @@ function triageContext(vaultPath, query, options = {}) {
     return match ? { ...doc, score: doc.score * 1.6 } : doc;
   };
 
+  const applyRecencyBoost = (doc) => {
+    if (!doc.updated || !doc.score) return doc;
+    const ms = Date.parse(doc.updated);
+    if (Number.isNaN(ms)) return doc;
+    const ageDays = (Date.now() - ms) / (24 * 60 * 60 * 1000);
+    if (ageDays <= 7) return { ...doc, score: doc.score * 1.12 };
+    if (ageDays > 180) return { ...doc, score: doc.score * 0.85 };
+    return doc;
+  };
+
   // 1. BM25 on Skills (global + project-scoped)
   let skillMatch = null;
   const scoredSkills = computeFullBM25(manifest.skills || [], queryTokens).map(applyProjectBoost);
@@ -4054,19 +3862,60 @@ function triageContext(vaultPath, query, options = {}) {
     };
   }
 
-  // 2. Full-Text BM25 on Memories + Project Blueprints
+  // 2. Full-Text BM25 on Memories + Project Blueprints + 1-hop [[wikilink]] graph expansion
   const knowledgeCorpus = [...(manifest.memories || []), ...(manifest.blueprints || [])];
-  const scoredMemories = computeFullBM25(knowledgeCorpus, queryTokens).map(applyProjectBoost);
+  const scoredMemories = computeFullBM25(knowledgeCorpus, queryTokens)
+    .map(applyProjectBoost)
+    .map(applyRecencyBoost);
+
+  // Build 1-hop adjacency map across memories (outgoing wikilinks + incoming backlinks)
+  const byTitleKey = new Map();
+  const backlinks = new Map();
+  for (const item of scoredMemories) {
+    const k = String(item.title || '').toLowerCase().trim();
+    if (k) byTitleKey.set(k, item);
+  }
+  for (const item of scoredMemories) {
+    const srcKey = String(item.title || '').toLowerCase().trim();
+    for (const lnk of item.links || []) {
+      const targetKey = String(lnk || '').toLowerCase().trim();
+      if (!targetKey || targetKey === srcKey) continue;
+      if (!backlinks.has(targetKey)) backlinks.set(targetKey, new Set());
+      backlinks.get(targetKey).add(srcKey);
+    }
+  }
+
+  scoredMemories.sort((a, b) => b.score - a.score);
+  const directSeeds = scoredMemories.filter((m) => m.score >= 1.8).slice(0, 2);
+  for (const seed of directSeeds) {
+    const seedKey = String(seed.title || '').toLowerCase().trim();
+    const neighborKeys = new Set([
+      ...(seed.links || []).map((l) => String(l || '').toLowerCase().trim()),
+      ...(backlinks.get(seedKey) || []),
+    ]);
+    for (const nk of neighborKeys) {
+      const neighbor = byTitleKey.get(nk);
+      if (!neighbor || neighbor === seed) continue;
+      if (projectFilter && neighbor.project && neighbor.project.toLowerCase() !== projectFilter) continue;
+      const graphBoost = seed.score * 0.45;
+      if (graphBoost > neighbor.score) {
+        neighbor.score = graphBoost;
+        neighbor.viaGraph = seed.title;
+      }
+    }
+  }
+
   scoredMemories.sort((a, b) => b.score - a.score);
   const topMemories = scoredMemories
     .filter((m) => m.score >= 1.2)
     .slice(0, limit)
-    .map(({ title, category, project, summary, relPath, score, snippet }) => ({
+    .map(({ title, category, project, summary, relPath, score, snippet, viaGraph }) => ({
       title,
       category,
       project: project || undefined,
       summary,
       snippet: snippet || undefined,
+      viaGraph: viaGraph || undefined,
       relPath,
       score: Math.round(score * 100) / 100,
     }));
@@ -5549,6 +5398,9 @@ module.exports = {
   resolveLanguage,
   syncSkillsToVault,
   syncKnowledgeToVault,
+  listNativeKnowledgeItems,
+  syncTeamKnowledge,
+  consolidateVault,
   saveNewMemory,
   saveSkill,
   createSkill,

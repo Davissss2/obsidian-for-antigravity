@@ -3,6 +3,7 @@ const path = require('path');
 const os = require('os');
 const { getActiveOrConfiguredVault, ensureOrCreateDefaultVault } = require('./vault-detector');
 const skillInstaller = require('./skill-installer');
+const { PLUGIN_VERSION } = require('./version');
 
 /**
  * Native Antigravity Plugin Installer
@@ -13,7 +14,6 @@ const skillInstaller = require('./skill-installer');
  */
 
 const PLUGIN_ID = 'antigravity-obsidian';
-const PLUGIN_VERSION = '1.12.1';
 
 function getPluginDir() {
   return path.join(os.homedir(), '.gemini', 'config', 'plugins', PLUGIN_ID);
@@ -119,6 +119,10 @@ function installAntigravityPlugin(targetVaultPath = null, options = {}) {
   // 1. Copy self-contained runtime scripts into plugin/scripts/
   const filesToCopy = [
     ['obsidian-runner.js', 'obsidian.js'],
+    ['version.js', 'version.js'],
+    ['ki-bridge.js', 'ki-bridge.js'],
+    ['vault-hygiene.js', 'vault-hygiene.js'],
+    ['mcp-app-ui.js', 'mcp-app-ui.js'],
     ['mcp-server.js', 'mcp-server.js'],
     ['session-start-hook.js', 'session-start-hook.js'],
     ['intent-trigger-hook.js', 'intent-trigger-hook.js'],

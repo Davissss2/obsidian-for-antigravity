@@ -3,7 +3,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/Davissss2/obsidian-for-antigravity/releases"><img src="https://img.shields.io/badge/version-1.12.1-7c3aed.svg?style=flat-square" alt="Version 1.12.1"></a>
+  <a href="https://github.com/Davissss2/obsidian-for-antigravity/releases"><img src="https://img.shields.io/badge/version-1.13.0-7c3aed.svg?style=flat-square" alt="Version 1.13.0"></a>
   <a href="https://github.com/Davissss2/obsidian-for-antigravity/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/Davissss2/obsidian-for-antigravity/ci.yml?branch=main&style=flat-square&label=CI" alt="CI Status"></a>
   <a href="https://open-vsx.org/extension/Davissss2/obsidian-for-antigravity"><img src="https://img.shields.io/badge/Open%20VSX-available-06b6d4.svg?style=flat-square" alt="Open VSX"></a>
   <img src="https://img.shields.io/badge/Antigravity-App%202.0%20%7C%20IDE%20%7C%20CLI-1e293b.svg?style=flat-square" alt="Antigravity App 2.0, IDE & CLI">
@@ -19,7 +19,7 @@
 
 **Turn any local [Obsidian](https://obsidian.md) vault into an autonomous, zero-cloud Second Brain for Antigravity AI.**
 
-AI coding agents either suffer from total amnesia across chats or waste thousands of tokens dumping stale markdown files into every prompt. **Obsidian for Antigravity** solves both with a **4-hook native lifecycle architecture**, **automatic prompt-time BM25 memory recall**, a **Zero-Token Skill/MCP Pool**, and a **17-tool compact MCP server** — all stored as plain Markdown in your local Obsidian vault.
+AI coding agents either suffer from total amnesia across chats or rely on opaque per-machine memory blobs you cannot inspect, link, or share. **Obsidian for Antigravity** acts as the **human-auditable control plane & visual layer** over Antigravity AI: a **native Antigravity 2.0 MCP App UI (`ui://`)**, **multi-surface incremental Knowledge Item bridge**, **1-hop `[[wikilink]]` graph recall**, **vault consolidation**, a **Zero-Token Skill/MCP Pool**, and a **compact MCP server** — all stored as plain Markdown in your local Obsidian vault.
 
 ---
 
@@ -83,7 +83,7 @@ npm run doctor
 
 ### Option 2: Direct ZIP Bundle (No Git Required)
 
-1. Download [`antigravity-obsidian-plugin-1.12.1.zip`](antigravity-obsidian-plugin-1.12.1.zip) from this repository.
+1. Download [`antigravity-obsidian-plugin-1.13.0.zip`](antigravity-obsidian-plugin-1.13.0.zip) from this repository.
 2. Extract it into `~/.gemini/config/plugins/`.
 3. Run `node ~/.gemini/config/plugins/antigravity-obsidian/install-plugin.js` (or restart Antigravity).
 
@@ -94,7 +94,7 @@ npm run doctor
 ovsx install Davissss2.obsidian-for-antigravity
 
 # Or install the packaged VSIX directly
-code --install-extension obsidian-for-antigravity-1.12.1.vsix
+code --install-extension obsidian-for-antigravity-1.13.0.vsix
 ```
 
 Then run `Obsidian: Install Native Plugin for Antigravity App (2.0) + IDE + CLI` from the Command Palette.
@@ -124,15 +124,16 @@ node src/cli.js scope recommend --workspace "/path/to/project"
 
 ---
 
-## Canonical MCP Toolset (17 Tools)
+## Canonical MCP Toolset (19 Model Tools + Native MCP App)
 
 | Category | MCP Tools | Purpose |
 | :--- | :--- | :--- |
-| **Context & Retrieval** | `obsidian_project_context`, `obsidian_triage`, `obsidian_peek`, `obsidian_search`, `obsidian_read_note` | Instant project briefing, BM25 triage, surgical fix extraction, paginated note reading |
-| **Memory & Hermes Loop** | `obsidian_save_memory`, `memory_update`, `obsidian_learn`, `obsidian_antipattern` | Save technical fixes, bounded `USER.md`/`MEMORY.md`, project rules & forbidden traps synced to `.agents/rules/` |
+| **Native 2.0 UI App** | `obsidian_hub_ui` (`aux_pane` + `global`) | Interactive graph, memory reader/creator, projects, hygiene & "Attach to Prompt" inside Antigravity App 2.0 |
+| **Context & Retrieval** | `obsidian_project_context`, `obsidian_triage`, `obsidian_peek`, `obsidian_search`, `obsidian_read_note` | Instant project briefing, BM25 + 1-hop `[[wikilink]]` graph triage, surgical fix extraction, paginated reading |
+| **Memory & Hygiene** | `obsidian_save_memory`, `memory_update`, `obsidian_learn`, `obsidian_antipattern`, `obsidian_consolidate` | Technical fixes, bounded `USER.md`/`MEMORY.md`, rules synced to `.agents/rules/`, duplicate & broken-ref archival |
 | **Skills & Folder Scoping** | `skill_get`, `skill_save`, `obsidian_workspace_scope` | Versioned procedural playbooks + zero-token skill/MCP pool routing & intent triggers |
 | **Session Continuity** | `obsidian_session` (`save`\|`last`\|`list`\|`recall`\|`prune`) | Daily milestones, recall across sessions, automatic retention pruning |
-| **Dynamic Tools & Vault** | `obsidian_tool`, `obsidian_status`, `obsidian_sync_all`, `obsidian_open_note` | Install/run GitHub CLI tools, inspect vault stats, sync manifest, open in Obsidian Desktop |
+| **Bridge, Team & Vault** | `obsidian_tool`, `obsidian_status`, `obsidian_sync_all` (`syncTeam`), `obsidian_open_note` | Incremental multi-surface KI bridge, Git `.agents/knowledge/` team sync, GitHub CLI tools, Obsidian Desktop URI |
 
 ---
 

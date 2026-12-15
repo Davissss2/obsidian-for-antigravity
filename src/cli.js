@@ -674,6 +674,10 @@ async function main() {
       if (pluginStatus.installed) {
         const dstDir = path.join(pluginStatus.pluginDir, 'scripts');
         const checkPairs = [
+          ['version.js', 'version.js'],
+          ['ki-bridge.js', 'ki-bridge.js'],
+          ['vault-hygiene.js', 'vault-hygiene.js'],
+          ['mcp-app-ui.js', 'mcp-app-ui.js'],
           ['session-start-hook.js', 'session-start-hook.js'],
           ['intent-trigger-hook.js', 'intent-trigger-hook.js'],
           ['skill-gate-hook.js', 'skill-gate-hook.js'],
@@ -723,6 +727,11 @@ async function main() {
         ? fastCtx.recallMemoriesFast(vaultPath, query, { project: projInfo.projectName, aliases: projInfo.aliases, limit: 2 })
         : [];
 
+      const nativeKis = syncEngine.listNativeKnowledgeItems();
+      const hygieneSummary = vaultPath
+        ? syncEngine.consolidateVault(vaultPath, { dryRun: true, workspacePath: targetWs })
+        : null;
+
       const report = {
         healthy: issues.length === 0,
         version: pluginStatus.version,
@@ -732,6 +741,13 @@ async function main() {
         detectedStack: syncEngine.detectWorkspaceStack(targetWs).stack,
         pluginInstalled: pluginStatus.installed,
         surfaces: pluginStatus.detectedSurfaces.map((s) => s.id),
+        nativeKnowledgeItems: nativeKis.length,
+        hygiene: hygieneSummary ? {
+          duplicates: hygieneSummary.duplicates.length,
+          brokenRefs: hygieneSummary.brokenRefs.length,
+          staleOrphans: hygieneSummary.staleOrphans.length,
+          nativeKiOverlaps: hygieneSummary.nativeKiOverlaps.length,
+        } : null,
         registeredHooks,
         driftedScripts,
         routeMatched: !!(route && route.matched),
@@ -741,6 +757,30 @@ async function main() {
         issues,
       };
       console.log(JSON.stringify(report, null, 2));
+      break;
+    }
+
+    case 'consolidate': {
+      const params = parseNamedArgs(args);
+      const apply = params.apply === true || params.apply === 'true' || params.archive === true || params.archive === 'true';
+      const res = syncEngine.consolidateVault(vaultPath, {
+        dryRun: !apply,
+        archive: apply,
+        staleDays: params['stale-days'] ? Number(params['stale-days']) : undefined,
+        workspacePath: params.workspace || process.cwd(),
+        project: params.project,
+      });
+      console.log(JSON.stringify(res, null, 2));
+      break;
+    }
+
+    case 'team-sync': {
+      const params = parseNamedArgs(args);
+      const res = syncEngine.syncTeamKnowledge(vaultPath, params.workspace || process.cwd(), {
+        project: params.project,
+        direction: params.direction || 'both',
+      });
+      console.log(JSON.stringify(res, null, 2));
       break;
     }
 

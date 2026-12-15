@@ -26,6 +26,10 @@ for (const d of [bundleDir, scriptsDir, rulesDir, skillDir]) {
 
 const filesToCopy = [
   ['obsidian-runner.js', 'obsidian.js'],
+  ['version.js', 'version.js'],
+  ['ki-bridge.js', 'ki-bridge.js'],
+  ['vault-hygiene.js', 'vault-hygiene.js'],
+  ['mcp-app-ui.js', 'mcp-app-ui.js'],
   ['mcp-server.js', 'mcp-server.js'],
   ['session-start-hook.js', 'session-start-hook.js'],
   ['intent-trigger-hook.js', 'intent-trigger-hook.js'],
@@ -49,7 +53,7 @@ fs.copyFileSync(path.join(repoRoot, 'install-plugin.js'), path.join(bundleDir, '
 fs.writeFileSync(path.join(bundleDir, 'plugin.json'), JSON.stringify({
   name: 'antigravity-obsidian',
   version,
-  description: 'Obsidian Second Brain, Hermes Bounded Memory, Scoped Skill/MCP/Hook Router & Compact 17-Tool MCP Server for Antigravity App (2.0), IDE & CLI.',
+  description: 'Obsidian Second Brain, Native Antigravity 2.0 MCP App UI, Multi-Surface KI Bridge, Graph Recall, Vault Hygiene & Scoped Skill/MCP Router.',
   author: pkg.author,
   repository: pkg.repository && pkg.repository.url ? pkg.repository.url : 'https://github.com/Davissss2/obsidian-for-antigravity',
   homepage: pkg.homepage,

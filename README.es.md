@@ -10,20 +10,23 @@
 
 **Segundo Cerebro Tecnico Autonomo y Memoria Persistente de Bajo Contexto para Antigravity App (2.0), IDE y CLI.**
 
-Conecta tu boveda local de [Obsidian](https://obsidian.md) con Antigravity AI sin nube ni API keys mediante 4 hooks nativos, recall automatico de memoria por prompt, aislamiento de skills/MCPs con 0 tokens y un servidor MCP compacto de 17 herramientas.
+Conecta tu boveda local de [Obsidian](https://obsidian.md) con Antigravity AI sin nube ni API keys como **capa visual, determinista y auditable**: incluye **MCP App nativa para Antigravity App 2.0 (`ui://`)**, puente incremental multi-surface con Knowledge Items, recall BM25 con stemming + grafo 1-hop (`[[wikilinks]]`), higiene/consolidacion del vault, aislamiento de skills/MCPs con 0 tokens y un servidor MCP compacto.
 
 ---
 
-## Que incluye (v1.12.1)
+## Que incluye (v1.13.0)
 
 - **100% Local (Zero Cloud / Zero API Keys):** Todo vive en archivos Markdown estandar dentro de tu Vault de Obsidian.
-- **4 Hooks Nativos de Ciclo de Vida:**
-  - `SessionStart`: inyecta en ~350 tokens el stack real (con soporte monorepo), ultima sesion, reglas obligatorias, antipatrones (guion y numerados), memorias recientes del proyecto (incluso notas recien creadas a mano en Obsidian) y skills obligatorias.
-  - `PreInvocation`: ejecuta recall BM25 automatico sobre tus memorias cuando `invocationNum === 0` y dispara skills dinamicas por intencion (0 tokens en turnos sin coincidencia ni bucles de tools).
-  - `PreToolUse`: bloquea ediciones si `enforceSkillRead: true` esta activo hasta que la IA lea con `read_file` las `SKILL.md` obligatorias (compatible con rutas Windows del `transcript.jsonl` real).
-  - `Stop`: guarda un micro-checkpoint diario en `03_Sesiones/` solo cuando el turno modifico archivos (sin spam y sin bloquear nunca el cierre).
+- **MCP App Nativa en Antigravity App 2.0 (`ui://obsidian/hub.html`):** Panel interactivo `Obsidian Brain` en el panel lateral (`aux_pane`) y sidebar (`global`) con grafo canvas, buscador/creador de memorias, antipatrones, higiene, scope pool y boton "Attach to Prompt" (`ui/update-model-context`).
+- **Puente Incremental Multi-Surface con Knowledge Items y Equipo (`src/ki-bridge.js`):** Escanea `app`, `ide` y `cli`, refresca KIs cambiados por hash preservando `## Notas Humanas` y sincroniza antipatrones/memorias `team` en `.agents/knowledge/` versionable en Git.
+- **4 Hooks Nativos de Ciclo de Vida (Contexto Afinado):**
+  - `SessionStart`: presupuesto priorizado sin cortes a mitad de palabra, normalizacion de alias/slugs de proyecto (`Recodul ERP` / `crm`), exclusion de directorios home/raiz (`Usuario`), ultima sesion limpia con archivos editados, reglas, antipatrones y memorias frescas.
+  - `PreInvocation`: recall BM25 con **stemming ES/EN**, expansion de **1 salto por `[[wikilinks]]`** (salientes + backlinks), blueprints y snippet contextual en `invocationNum === 0` (0 tokens si no coincide).
+  - `PreToolUse`: bloquea ediciones si `enforceSkillRead: true` esta activo hasta leer con `read_file` las `SKILL.md` obligatorias.
+  - `Stop`: extrae resumen real del turno (sin prompts recortados ni duplicados consecutivos), rutas relativas limpias e ignora directorios home/vault.
+- **Consolidacion e Higiene (`obsidian_consolidate` / `npm run consolidate`):** Detecta duplicados (Jaccard), rutas rotas del proyecto, huerfanas antiguas y solapes con KIs nativos, archivando de forma segura en `99_Archivo/Memorias/`.
 - **Pool de Skills y MCPs con Cero Tokens (`obsidian_workspace_scope`):** Mueve skills y MCPs especificos a `~/.gemini/skill-pool/` y `~/.gemini/plugin-pool/` y montalos solo en la carpeta donde aplican.
-- **17 Herramientas MCP Canonicas + CLI `doctor`:** Diagnostico instantaneo con `npm run doctor` para verificar drift del plugin, `hooks.json` y previsualizacion en vivo de `SessionStart`.
+- **19 Herramientas MCP Canonicas + CLI `doctor`:** Diagnostico instantaneo con `npm run doctor` (incluyendo KIs nativos e higiene).
 - **Respaldo Cifrado `.agvault` (AES-256-GCM + scrypt + gzip)** y auto-commit Git opcional del vault.
 
 ---
@@ -39,21 +42,23 @@ node install-plugin.js
 npm run doctor
 ```
 
-O descarga directa sin `git`: descomprime [`antigravity-obsidian-plugin-1.12.1.zip`](antigravity-obsidian-plugin-1.12.1.zip) dentro de `~/.gemini/config/plugins/`.
+O descarga directa sin `git`: descomprime [`antigravity-obsidian-plugin-1.13.0.zip`](antigravity-obsidian-plugin-1.13.0.zip) dentro de `~/.gemini/config/plugins/`.
 
 ### Extension IDE (VSIX / Open VSX)
 
 ```bash
 ovsx install Davissss2.obsidian-for-antigravity
 # o desde el paquete local:
-code --install-extension obsidian-for-antigravity-1.12.1.vsix
+code --install-extension obsidian-for-antigravity-1.13.0.vsix
 ```
 
 ---
 
 ## Comandos Clave
 
-- `npm run doctor` — Diagnostico completo (vault, drift del plugin, hooks y simulacion de `SessionStart`).
+- `npm run doctor` — Diagnostico completo (vault, drift del plugin, hooks, KIs nativos, higiene y simulacion de `SessionStart`).
+- `npm run consolidate` — Auditoria de duplicados, rutas rotas y notas huerfanas (`--apply` para archivar en `99_Archivo/Memorias/`).
+- `node src/cli.js team-sync` — Sincroniza antipatrones y memorias `team` con `.agents/knowledge/`.
 - `npm test` — Suite completa de regresion.
 - `npm run pack-plugin` — Genera `antigravity-obsidian-plugin-<version>.zip`.
 - `node src/cli.js scope audit` — Audita tokens desperdiciados por skills/MCPs globales.

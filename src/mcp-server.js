@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /**
- * Antigravity <-> Obsidian MCP Server (v1.9.0)
- * Exposes 16 canonical, token-lean tools over stdio JSON-RPC.
+ * Antigravity <-> Obsidian MCP Server
+ * Exposes canonical, token-lean tools + native Antigravity 2.0 MCP App (ui://) over stdio JSON-RPC.
  * Works natively in Antigravity App (2.0), Antigravity IDE, and Antigravity CLI.
  * Preserves backwards-compatible handlers for legacy tool aliases without listing duplicates.
  */
@@ -14,6 +14,8 @@ const { ensureOrCreateDefaultVault } = require('./vault-detector');
 const syncEngine = require('./sync-engine');
 const toolsEngine = require('./tools-engine');
 const workspaceRouter = require('./workspace-router');
+const { PLUGIN_VERSION } = require('./version');
+const mcpAppUi = require('./mcp-app-ui');
 
 function isPathInsideVault(vaultPath, targetPath) {
   if (!vaultPath || !targetPath) return false;
@@ -69,7 +71,7 @@ function resolveProjectName(args = {}) {
   }
 }
 
-// 16 Canonical Token-Lean Tools
+// Canonical Token-Lean Tools + Native Antigravity 2.0 MCP App Entrypoint
 const TOOLS = [
   {
     name: 'obsidian_project_context',
@@ -272,6 +274,7 @@ const TOOLS = [
       properties: {
         workspacePath: { type: 'string', description: 'Ruta del workspace activo (opcional)' },
         syncToKnowledge: { type: 'boolean', description: 'Exportar tambien a knowledge/ (default false)' },
+        syncTeam: { type: 'boolean', description: 'Sincronizar tambien memorias de equipo en .agents/knowledge/ (default false)' },
       },
     },
   },
@@ -319,7 +322,122 @@ const TOOLS = [
       required: ['action'],
     },
   },
+  {
+    name: 'obsidian_consolidate',
+    description: 'Audita y consolida el vault: detecta memorias duplicadas, referencias rotas, notas huerfanas y solapes con KIs nativos.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        dryRun: { type: 'boolean', description: 'Solo auditar sin mover archivos (default true)' },
+        archive: { type: 'boolean', description: 'Mover duplicados a 99_Archivo/Memorias/ cuando dryRun=false' },
+        staleDays: { type: 'number', description: 'Dias de inactividad para marcar huerfanas (default 120)' },
+        duplicateThreshold: { type: 'number', description: 'Umbral Jaccard 0.4-0.99 (default 0.72)' },
+        workspacePath: { type: 'string', description: 'Ruta del workspace para detectar archivos borrados' },
+        project: { type: 'string', description: 'Proyecto opcional para acotar auditoria' },
+      },
+    },
+  },
+  {
+    name: 'obsidian_hub_ui',
+    description: 'Abre el panel interactivo nativo de Obsidian Brain (grafo, memorias, proyectos, higiene y scope pool) en Antigravity 2.0.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        workspacePath: { type: 'string', description: 'Ruta del workspace activo (opcional)' },
+      },
+    },
+    _meta: {
+      ui: {
+        resourceUri: mcpAppUi.APP_RESOURCE_URI,
+      },
+      'com.google.antigravity/ui': {
+        entrypoints: [
+          { type: 'aux_pane', title: 'Obsidian Brain' },
+          { type: 'global', title: 'Obsidian Brain' },
+        ],
+      },
+    },
+  },
+  {
+    name: 'obsidian_ui_action',
+    description: 'Acciones internas exclusivas de la interfaz MCP App de Obsidian Brain.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        action: { type: 'string', enum: ['refresh', 'read_note', 'save_memory', 'add_antipattern', 'sync_now', 'consolidate', 'open_obsidian'] },
+        notePath: { type: 'string' },
+        title: { type: 'string' },
+        summary: { type: 'string' },
+        content: { type: 'string' },
+        project: { type: 'string' },
+        rule: { type: 'string' },
+        dryRun: { type: 'boolean' },
+        archive: { type: 'boolean' },
+        workspacePath: { type: 'string' },
+      },
+      required: ['action'],
+    },
+    _meta: {
+      ui: {
+        visibility: ['app'],
+      },
+    },
+  },
 ];
+
+function buildHubSnapshot(vaultPath, workspacePath) {
+  syncEngine.ensureVaultStructure(vaultPath);
+  const stats = syncEngine.getVaultStats(vaultPath);
+  const manifest = syncEngine.getContextManifest(vaultPath);
+  const rawProjects = syncEngine.listProjects(vaultPath) || [];
+  const projects = rawProjects.map((p) => ({
+    name: p.name,
+    stack: p.stack || '',
+    relPath: p.relPath || '',
+    antipatterns: syncEngine.listProjectAntipatterns(vaultPath, p.name) || [],
+  }));
+  const graph = syncEngine.getGraphData(vaultPath);
+  const hygiene = syncEngine.consolidateVault(vaultPath, { dryRun: true, workspacePath });
+  const nativeKnowledgeItems = syncEngine.listNativeKnowledgeItems();
+  const routesCfg = workspaceRouter.loadRoutesConfig();
+  const audit = workspaceRouter.auditGlobalScope();
+
+  return {
+    version: PLUGIN_VERSION,
+    vaultName: path.basename(vaultPath),
+    vaultPath,
+    stats,
+    memories: (manifest.memories || []).slice(0, 120).map((m) => ({
+      title: m.title,
+      category: m.category,
+      project: m.project || '',
+      summary: m.summary || '',
+      relPath: m.relPath || '',
+      updated: m.updated || '',
+      links: m.links || [],
+    })),
+    projects,
+    graph: {
+      nodes: (graph.nodes || []).slice(0, 120),
+      edges: (graph.edges || []).slice(0, 240),
+    },
+    hygiene: {
+      scannedMemories: hygiene.scannedMemories,
+      duplicates: hygiene.duplicates,
+      brokenRefs: hygiene.brokenRefs,
+      staleOrphans: hygiene.staleOrphans,
+      nativeKiOverlaps: hygiene.nativeKiOverlaps,
+      archived: hygiene.archived,
+    },
+    nativeKnowledgeItems,
+    scope: {
+      routes: routesCfg.routes || [],
+      triggers: routesCfg.triggers || [],
+      poolSkills: (audit.pool && audit.pool.skills) || [],
+      poolPlugins: (audit.pool && audit.pool.plugins) || [],
+    },
+  };
+}
 
 function findNoteInVault(vaultPath, noteNameOrPath) {
   let noteName = (noteNameOrPath || '').trim();
@@ -755,6 +873,10 @@ async function executeTool(name, args = {}) {
       case 'obsidian_sync_all': {
         const ws = resolveEffectiveWorkspace(args);
         const result = syncEngine.syncAll(vaultPath, ws, { syncToKnowledge: !!args.syncToKnowledge });
+        let teamSync = null;
+        if (args.syncTeam === true && ws) {
+          teamSync = syncEngine.syncTeamKnowledge(vaultPath, ws);
+        }
         return {
           content: [{
             type: 'text',
@@ -763,6 +885,7 @@ async function executeTool(name, args = {}) {
               skillsCount: result.skillsCount,
               memoriesCount: result.memoriesCount,
               hub: result.hub,
+              teamSync: teamSync || undefined,
             }),
           }],
         };
@@ -1021,6 +1144,99 @@ async function executeTool(name, args = {}) {
         return { isError: true, content: [{ type: 'text', text: `Accion de workspace_scope no valida: ${action}` }] };
       }
 
+      case 'obsidian_consolidate': {
+        const ws = resolveEffectiveWorkspace(args);
+        const res = syncEngine.consolidateVault(vaultPath, {
+          dryRun: args.dryRun !== false,
+          archive: args.archive === true,
+          staleDays: args.staleDays,
+          duplicateThreshold: args.duplicateThreshold,
+          workspacePath: ws,
+          project: args.project,
+        });
+        return {
+          content: [{ type: 'text', text: JSON.stringify(res) }],
+        };
+      }
+
+      case 'obsidian_hub_ui': {
+        const ws = resolveEffectiveWorkspace(args);
+        const snapshot = buildHubSnapshot(vaultPath, ws);
+        const s = snapshot.stats || {};
+        return {
+          content: [{
+            type: 'text',
+            text: `Obsidian Brain (${snapshot.vaultName}, v${PLUGIN_VERSION}): ${s.memories || 0} memorias, ${s.skills || 0} skills, ${s.projects || 0} proyectos, ${s.sessions || 0} sesiones, ${snapshot.nativeKnowledgeItems.length} KIs nativos, ${snapshot.hygiene.duplicates.length} duplicados.`,
+          }],
+          structuredContent: snapshot,
+        };
+      }
+
+      case 'obsidian_ui_action': {
+        const action = (args.action || 'refresh').toLowerCase();
+        const ws = resolveEffectiveWorkspace(args);
+        if (action === 'refresh') {
+          const snapshot = buildHubSnapshot(vaultPath, ws);
+          return { content: [{ type: 'text', text: 'ok' }], structuredContent: snapshot };
+        }
+        if (action === 'read_note') {
+          const found = findNoteInVault(vaultPath, args.notePath);
+          if (!found) return { isError: true, content: [{ type: 'text', text: `Nota no encontrada: ${args.notePath}` }] };
+          const relPath = path.relative(vaultPath, found).replace(/\\/g, '/');
+          const content = fs.readFileSync(found, 'utf8').slice(0, 12000);
+          return {
+            content: [{ type: 'text', text: content }],
+            structuredContent: { title: path.basename(found, '.md'), relPath, content },
+          };
+        }
+        if (action === 'save_memory') {
+          if (!args.title || !args.content) {
+            return { isError: true, content: [{ type: 'text', text: 'Se requiere title y content.' }] };
+          }
+          syncEngine.saveNewMemory(vaultPath, {
+            title: args.title,
+            summary: args.summary || args.title,
+            content: args.content,
+            project: args.project || null,
+            category: 'general',
+          });
+          syncEngine.buildContextManifest(vaultPath);
+          const snapshot = buildHubSnapshot(vaultPath, ws);
+          return { content: [{ type: 'text', text: 'Memoria guardada.' }], structuredContent: snapshot };
+        }
+        if (action === 'add_antipattern') {
+          if (!args.project || !args.rule) {
+            return { isError: true, content: [{ type: 'text', text: 'Se requiere project y rule.' }] };
+          }
+          syncEngine.addProjectAntipattern(vaultPath, args.project, args.rule, ws);
+          const snapshot = buildHubSnapshot(vaultPath, ws);
+          return { content: [{ type: 'text', text: 'Antipatron guardado.' }], structuredContent: snapshot };
+        }
+        if (action === 'sync_now') {
+          syncEngine.syncAll(vaultPath, ws, { syncToKnowledge: false });
+          const snapshot = buildHubSnapshot(vaultPath, ws);
+          return { content: [{ type: 'text', text: 'Sincronizacion completada.' }], structuredContent: snapshot };
+        }
+        if (action === 'consolidate') {
+          syncEngine.consolidateVault(vaultPath, {
+            dryRun: args.dryRun !== false,
+            archive: args.archive === true,
+            workspacePath: ws,
+          });
+          const snapshot = buildHubSnapshot(vaultPath, ws);
+          return { content: [{ type: 'text', text: 'Auditoria completada.' }], structuredContent: snapshot };
+        }
+        if (action === 'open_obsidian') {
+          const vaultName = path.basename(vaultPath);
+          let note = (args.notePath || '').replace(/\\/g, '/');
+          if (note.endsWith('.md')) note = note.slice(0, -3);
+          const uri = `obsidian://open?vault=${encodeURIComponent(vaultName)}&file=${encodeURIComponent(note)}`;
+          openObsidianUriSafely(uri);
+          return { content: [{ type: 'text', text: `Abierto: ${uri}` }], structuredContent: { ok: true } };
+        }
+        return { isError: true, content: [{ type: 'text', text: `Accion UI invalida: ${action}` }] };
+      }
+
       default:
         return {
           isError: true,
@@ -1060,10 +1276,10 @@ function startStdioServer() {
         id,
         result: {
           protocolVersion: '2024-11-05',
-          capabilities: { tools: {} },
+          capabilities: { tools: {}, resources: {} },
           serverInfo: {
             name: 'antigravity-obsidian-mcp',
-            version: '1.9.3',
+            version: PLUGIN_VERSION,
           },
         },
       }) + '\n');
@@ -1077,6 +1293,60 @@ function startStdioServer() {
         jsonrpc: '2.0',
         id,
         result: {},
+      }) + '\n');
+      return;
+    }
+
+    if (method === 'resources/list') {
+      process.stdout.write(JSON.stringify({
+        jsonrpc: '2.0',
+        id,
+        result: {
+          resources: [
+            {
+              uri: mcpAppUi.APP_RESOURCE_URI,
+              name: 'Obsidian Brain Hub',
+              description: 'Interactive Obsidian Brain dashboard, graph, memory explorer, and vault hygiene UI for Antigravity 2.0.',
+              mimeType: mcpAppUi.APP_MIME_TYPE,
+              _meta: {
+                ui: {
+                  prefersBorder: false,
+                },
+              },
+            },
+          ],
+        },
+      }) + '\n');
+      return;
+    }
+
+    if (method === 'resources/read') {
+      const uri = params && params.uri;
+      if (uri === mcpAppUi.APP_RESOURCE_URI) {
+        process.stdout.write(JSON.stringify({
+          jsonrpc: '2.0',
+          id,
+          result: {
+            contents: [
+              {
+                uri: mcpAppUi.APP_RESOURCE_URI,
+                mimeType: mcpAppUi.APP_MIME_TYPE,
+                text: mcpAppUi.getMcpAppHtml(),
+                _meta: {
+                  ui: {
+                    prefersBorder: false,
+                  },
+                },
+              },
+            ],
+          },
+        }) + '\n');
+        return;
+      }
+      process.stdout.write(JSON.stringify({
+        jsonrpc: '2.0',
+        id,
+        error: { code: -32002, message: `Recurso no encontrado: ${uri}` },
       }) + '\n');
       return;
     }

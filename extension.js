@@ -2225,6 +2225,45 @@ function activate(context) {
   );
 
   context.subscriptions.push(
+    vscode.commands.registerCommand('antigravityObsidian.consolidateVault', async () => {
+      const activeVault = getActiveOrConfiguredVault(vscode.workspace.getConfiguration('antigravityObsidian').get('vaultPath'));
+      if (!activeVault || !activeVault.exists) {
+        vscode.window.showWarningMessage('No hay ninguna bóveda de Obsidian conectada.');
+        return;
+      }
+      const ws = getWorkspaceRoot();
+      const audit = syncEngine.consolidateVault(activeVault.path, { dryRun: true, workspacePath: ws });
+      const msg = `Higiene del Vault (${audit.scannedMemories} memorias): ${audit.duplicates.length} duplicados, ${audit.brokenRefs.length} refs rotas, ${audit.staleOrphans.length} huérfanas, ${audit.nativeKiOverlaps.length} solapes KI.`;
+      if (audit.duplicates.length > 0) {
+        const pick = await vscode.window.showInformationMessage(msg, 'Archivar Duplicados en 99_Archivo/', 'Cerrar');
+        if (pick === 'Archivar Duplicados en 99_Archivo/') {
+          const applied = syncEngine.consolidateVault(activeVault.path, { dryRun: false, archive: true, workspacePath: ws });
+          vscode.window.showInformationMessage(`Archivados ${applied.archived.length} duplicados de forma segura en 99_Archivo/Memorias/.`);
+        }
+      } else {
+        vscode.window.showInformationMessage(msg);
+      }
+    })
+  );
+
+  context.subscriptions.push(
+    vscode.commands.registerCommand('antigravityObsidian.syncTeamKnowledge', async () => {
+      const activeVault = getActiveOrConfiguredVault(vscode.workspace.getConfiguration('antigravityObsidian').get('vaultPath'));
+      const ws = getWorkspaceRoot();
+      if (!activeVault || !activeVault.exists || !ws) {
+        vscode.window.showWarningMessage('Se requiere una bóveda conectada y un workspace abierto.');
+        return;
+      }
+      try {
+        const res = syncEngine.syncTeamKnowledge(activeVault.path, ws);
+        vscode.window.showInformationMessage(`Team Sync (.agents/knowledge): exportadas ${res.exported.length}, importadas ${res.imported.length}.`);
+      } catch (err) {
+        vscode.window.showErrorMessage(`Error en Team Sync: ${err.message}`);
+      }
+    })
+  );
+
+  context.subscriptions.push(
     vscode.commands.registerCommand('antigravityObsidian.resetData', async () => {
       const { ensureOrCreateDefaultVault } = require('./src/vault-detector');
       const activeVault = ensureOrCreateDefaultVault(vscode.workspace.getConfiguration('antigravityObsidian').get('vaultPath'));
