@@ -4552,6 +4552,81 @@ function addProjectAntipattern(vaultPath, projectName, ruleText, workspaceRoot =
   return { status: 'ok', project: projectName, rule: ruleText };
 }
 
+function removeProjectAntipattern(vaultPath, projectName, ruleText, workspaceRoot = null) {
+  const safeName = sanitizeFilename(projectName);
+  const candidates = [
+    path.join(vaultPath, '02_Proyectos', safeName, 'ARCHITECTURE.md'),
+    getProjectNotePath(vaultPath, projectName),
+  ];
+  const targetNorm = String(ruleText || '').replace(/\*\*/g, '').replace(/^PROHIBIDO:\s*/i, '').trim().toLowerCase();
+  if (!targetNorm) return { status: 'error', error: 'Regla vacia.' };
+
+  let removed = 0;
+  for (const file of candidates) {
+    if (!fs.existsSync(file)) continue;
+    const raw = fs.readFileSync(file, 'utf8');
+    const lines = raw.split(/\r?\n/);
+    const kept = [];
+    for (const line of lines) {
+      const clean = line.trim()
+        .replace(/^(?:[-*]|\d+\.)\s+/, '')
+        .replace(/^`\[\d{4}-\d{2}-\d{2}\]`\s*/, '')
+        .replace(/\*\*/g, '')
+        .replace(/^PROHIBIDO:\s*/i, '')
+        .trim()
+        .toLowerCase();
+      if (clean && clean === targetNorm) {
+        removed++;
+        continue;
+      }
+      kept.push(line);
+    }
+    if (removed > 0) {
+      fs.writeFileSync(file, kept.join('\n'), 'utf8');
+      try {
+        let ws = workspaceRoot && fs.existsSync(workspaceRoot) ? workspaceRoot : null;
+        if (!ws) {
+          const mP = raw.match(/>\s*-\s*\*\*Ruta local\*\*:\s*`([^`]+)`/i) || raw.match(/-\s*\*\*Ruta local\*\*:\s*`([^`]+)`/i);
+          if (mP && fs.existsSync(mP[1].trim())) ws = mP[1].trim();
+        }
+        if (ws) syncProjectRulesToWorkspace(vaultPath, ws, projectName);
+      } catch (e) {}
+    }
+  }
+  return { status: 'ok', project: projectName, removed };
+}
+
+function deleteOrArchiveNote(vaultPath, relPath, mode = 'archive') {
+  if (!vaultPath || !relPath) return { status: 'error', error: 'Ruta invalida.' };
+  const resolvedVault = fs.existsSync(vaultPath) ? fs.realpathSync(vaultPath) : path.resolve(vaultPath);
+  const fullPath = path.resolve(resolvedVault, relPath);
+  const resolvedTarget = fs.existsSync(fullPath) ? fs.realpathSync(fullPath) : fullPath;
+  const prefix = resolvedVault.endsWith(path.sep) ? resolvedVault : resolvedVault + path.sep;
+  const inside = process.platform === 'win32'
+    ? resolvedTarget.toLowerCase().startsWith(prefix.toLowerCase())
+    : resolvedTarget.startsWith(prefix);
+  if (!inside || !fs.existsSync(resolvedTarget) || !fs.statSync(resolvedTarget).isFile()) {
+    return { status: 'error', error: 'Nota no encontrada dentro del vault.' };
+  }
+
+  let movedTo = null;
+  if (mode === 'delete') {
+    fs.unlinkSync(resolvedTarget);
+  } else {
+    const subDir = path.dirname(path.relative(resolvedVault, resolvedTarget));
+    const archiveDir = path.join(resolvedVault, '99_Archivo', subDir);
+    if (!fs.existsSync(archiveDir)) fs.mkdirSync(archiveDir, { recursive: true });
+    const base = path.basename(resolvedTarget);
+    const destName = fs.existsSync(path.join(archiveDir, base)) ? `${Date.now()}-${base}` : base;
+    const dest = path.join(archiveDir, destName);
+    fs.renameSync(resolvedTarget, dest);
+    movedTo = path.relative(resolvedVault, dest).replace(/\\/g, '/');
+  }
+
+  buildContextManifest(vaultPath);
+  return { status: 'ok', mode, relPath, movedTo };
+}
+
 function listProjectAntipatterns(vaultPath, projectName) {
   const safeName = sanitizeFilename(projectName);
   const candidates = [
@@ -5450,7 +5525,9 @@ module.exports = {
   pruneSessions,
   findWorkspaceAgentsSkills,
   addProjectAntipattern,
+  removeProjectAntipattern,
   listProjectAntipatterns,
+  deleteOrArchiveNote,
   addProjectTask,
   completeProjectTask,
   listProjectTasks,

@@ -191,7 +191,7 @@ async function main() {
   assert.strictEqual(bundleStatus.code, 0, `standalone bundle install-plugin.js failed: ${bundleStatus.err}`);
 
   const ruleText = fs.readFileSync(path.join(pluginRes.pluginDir, 'rules', 'AGENTS.md'), 'utf8');
-  assert.ok(Buffer.byteLength(ruleText, 'utf8') < 3000, 'always-on rule must stay <3KB');
+  assert.ok(Buffer.byteLength(ruleText, 'utf8') < 1300, `always-on balanced rule must stay <1.3KB, got ${Buffer.byteLength(ruleText, 'utf8')}`);
   assert.ok(!ruleText.includes('other-skill-01'), 'rule must not dump 50 vault skills');
   assert.ok(!ruleText.includes('PENDIENTE_ONBOARDING'), 'configured state must not regress');
   assert.ok(ruleText.includes('configurado (no pedir onboarding)'));
@@ -699,12 +699,35 @@ async function main() {
   assert.ok(scriptMatch && scriptMatch[1], 'MCP App HTML must contain inline script');
   new Function(scriptMatch[1]);
   const hubStruct = mcpResponses[14].result.structuredContent;
-  assert.ok(hubStruct && hubStruct.graph && hubStruct.hygiene);
+  assert.ok(hubStruct && hubStruct.graph && hubStruct.hygiene && hubStruct.settings && hubStruct.tokenMetrics);
   assert.ok(hubStruct.graph.nodes.length > 0 && hubStruct.graph.edges.length > 0, 'hub graph must include real connected edges');
   assert.ok(hubStruct.graph.nodes.some((n) => n.group === 'memory' && n.path && n.path.endsWith('.md')), 'hub graph nodes must preserve group and relPath');
   assert.ok(mcpResponses[15].result.structuredContent && mcpResponses[15].result.structuredContent.stats);
   const consolidateOut = JSON.parse(mcpResponses[16].result.content[0].text);
   assert.strictEqual(consolidateOut.status, 'ok');
+
+  // 5. Token profile ultra-lean + remove antipattern + archive/delete note verification
+  const rmApRes = syncEngine.removeProjectAntipattern(fakeVault, 'my-cool-app', 'Nunca usar fs sync en hot paths', fakeWs);
+  assert.ok(rmApRes.removed >= 1, 'removeProjectAntipattern must delete matching rule');
+  assert.strictEqual(syncEngine.listProjectAntipatterns(fakeVault, 'my-cool-app').some((a) => a.includes('Nunca usar fs sync')), false);
+
+  syncEngine.saveNewMemory(fakeVault, { title: 'Temp Note To Archive', summary: 'tmp', content: 'tmp', project: 'my-cool-app' });
+  const arcRes = syncEngine.deleteOrArchiveNote(fakeVault, '00_Agente/Memorias/Temp Note To Archive.md', 'archive');
+  assert.strictEqual(arcRes.status, 'ok');
+  assert.ok(arcRes.movedTo && arcRes.movedTo.startsWith('99_Archivo/'));
+
+  skillInstaller.refreshBrainRule(fakeVault, { tokenProfile: 'ultra', sessionStartEnabled: false });
+  const ultraRule = fs.readFileSync(path.join(pluginRes.pluginDir, 'rules', 'AGENTS.md'), 'utf8');
+  assert.ok(Buffer.byteLength(ultraRule, 'utf8') < 800, `ultra-lean rule must stay <800 bytes, got ${Buffer.byteLength(ultraRule, 'utf8')}`);
+  const disabledSesRouted = await runChild(path.join(pluginRes.pluginDir, 'scripts', 'session-start-hook.js'), {
+    conversationId: 'ci-disabled-ses', workspacePaths: [fakeWs], cwd: fakeWs,
+  });
+  const disabledRoutedMsg = JSON.parse(disabledSesRouted.out).injectSteps[0].systemMessage.systemMessage;
+  assert.strictEqual(disabledRoutedMsg.includes('[Obsidian Context:'), false, 'sessionStartEnabled: false must omit Obsidian Context while keeping mandatory route skills');
+  const disabledSesPlain = await runChild(path.join(pluginRes.pluginDir, 'scripts', 'session-start-hook.js'), {
+    conversationId: 'ci-disabled-ses-2', workspacePaths: [uiWs], cwd: uiWs,
+  });
+  assert.deepStrictEqual(JSON.parse(disabledSesPlain.out), {}, 'sessionStartEnabled: false on unrouted workspace must emit {} (0 tokens)');
 
   console.log(JSON.stringify({
     status: 'PASS',

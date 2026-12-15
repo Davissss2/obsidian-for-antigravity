@@ -89,6 +89,47 @@ function stemFast(tok) {
   return tok;
 }
 
+function loadBridgeSettingsFast() {
+  const defaults = {
+    tokenProfile: 'balanced',
+    sessionStartEnabled: true,
+    autoRecall: true,
+    autoCheckpoint: true,
+    sessionStartMaxChars: 1000,
+    recallMaxChars: 540,
+    recallLimit: 2,
+    memoriesLimit: 3,
+  };
+  const bridgePath = path.join(os.homedir(), '.gemini', 'config', 'antigravity-obsidian.json');
+  try {
+    if (!fs.existsSync(bridgePath)) return defaults;
+    const cfg = JSON.parse(fs.readFileSync(bridgePath, 'utf8'));
+    const profile = ['ultra', 'balanced', 'full'].includes(String(cfg.tokenProfile || '').toLowerCase())
+      ? String(cfg.tokenProfile).toLowerCase()
+      : 'balanced';
+    const presets = {
+      ultra: { sessionStartMaxChars: 680, recallMaxChars: 360, recallLimit: 1, memoriesLimit: 2 },
+      balanced: { sessionStartMaxChars: 1000, recallMaxChars: 540, recallLimit: 2, memoriesLimit: 3 },
+      full: { sessionStartMaxChars: 1400, recallMaxChars: 760, recallLimit: 2, memoriesLimit: 4 },
+    };
+    const p = presets[profile];
+    return {
+      tokenProfile: profile,
+      sessionStartEnabled: cfg.sessionStartEnabled !== false,
+      autoRecall: cfg.autoRecall !== false,
+      autoCheckpoint: cfg.autoCheckpoint !== false,
+      sessionStartMaxChars: (typeof cfg.sessionStartMaxChars === 'number' && cfg.sessionStartMaxChars >= 400)
+        ? Math.min(cfg.sessionStartMaxChars, 1400)
+        : p.sessionStartMaxChars,
+      recallMaxChars: p.recallMaxChars,
+      recallLimit: p.recallLimit,
+      memoriesLimit: p.memoriesLimit,
+    };
+  } catch (e) {
+    return defaults;
+  }
+}
+
 function resolveVaultFast() {
   if (process.env.OBSIDIAN_VAULT_PATH && fs.existsSync(process.env.OBSIDIAN_VAULT_PATH)) {
     return process.env.OBSIDIAN_VAULT_PATH;
@@ -832,15 +873,16 @@ function getProjectContextSnapshotFast(vaultPath, options = {}) {
   }
 
   // 5. Recent project memories from context-manifest.json
-  const mems = listProjectMemoriesFast(vaultPath, projectName, aliases, 4);
+  const memLimit = typeof options.memoriesLimit === 'number' ? options.memoriesLimit : 3;
+  const mems = listProjectMemoriesFast(vaultPath, projectName, aliases, memLimit);
   if (mems.items.length > 0) {
     const formatted = mems.items.map((m) => {
-      const sum = m.summary ? ` — ${trimWordBoundary(m.summary, 70)}` : '';
-      return `${trimWordBoundary(m.title, 60)}${sum}`;
+      const sum = m.summary ? ` — ${trimWordBoundary(m.summary, 65)}` : '';
+      return `${trimWordBoundary(m.title, 58)}${sum}`;
     });
     prioritized.push({
       priority: 5,
-      line: `Memorias (${mems.total}, usar obsidian_peek): ${formatted.join(' | ')}`,
+      line: `Memorias (${mems.total}): ${formatted.join(' | ')}`,
     });
     hasProjectData = true;
   }
@@ -898,6 +940,7 @@ function getProjectContextSnapshotFast(vaultPath, options = {}) {
 }
 
 module.exports = {
+  loadBridgeSettingsFast,
   resolveVaultFast,
   resolveWorkspaceRoot,
   resolveProjectForWorkspace,

@@ -3,7 +3,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/Davissss2/obsidian-for-antigravity/releases"><img src="https://img.shields.io/badge/version-1.13.1-7c3aed.svg?style=flat-square" alt="Version 1.13.1"></a>
+  <a href="https://github.com/Davissss2/obsidian-for-antigravity/releases"><img src="https://img.shields.io/badge/version-1.14.0-7c3aed.svg?style=flat-square" alt="Version 1.14.0"></a>
   <a href="https://github.com/Davissss2/obsidian-for-antigravity/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/Davissss2/obsidian-for-antigravity/ci.yml?branch=main&style=flat-square&label=CI" alt="CI Status"></a>
   <a href="https://open-vsx.org/extension/Davissss2/obsidian-for-antigravity"><img src="https://img.shields.io/badge/Open%20VSX-available-06b6d4.svg?style=flat-square" alt="Open VSX"></a>
   <img src="https://img.shields.io/badge/Antigravity-App%202.0%20%7C%20IDE%20%7C%20CLI-1e293b.svg?style=flat-square" alt="Antigravity App 2.0, IDE & CLI">
@@ -83,7 +83,7 @@ npm run doctor
 
 ### Option 2: Direct ZIP Bundle (No Git Required)
 
-1. Download [`antigravity-obsidian-plugin-1.13.1.zip`](antigravity-obsidian-plugin-1.13.1.zip) from this repository.
+1. Download [`antigravity-obsidian-plugin-1.14.0.zip`](antigravity-obsidian-plugin-1.14.0.zip) from this repository.
 2. Extract it into `~/.gemini/config/plugins/`.
 3. Run `node ~/.gemini/config/plugins/antigravity-obsidian/install-plugin.js` (or restart Antigravity).
 
@@ -94,7 +94,7 @@ npm run doctor
 ovsx install Davissss2.obsidian-for-antigravity
 
 # Or install the packaged VSIX directly
-code --install-extension obsidian-for-antigravity-1.13.1.vsix
+code --install-extension obsidian-for-antigravity-1.14.0.vsix
 ```
 
 Then run `Obsidian: Install Native Plugin for Antigravity App (2.0) + IDE + CLI` from the Command Palette.

@@ -278,6 +278,12 @@ async function main() {
       return;
     }
 
+    const settings = fastCtx.loadBridgeSettingsFast();
+    if (!settings.autoCheckpoint) {
+      emit({});
+      return;
+    }
+
     const vaultPath = fastCtx.resolveVaultFast();
     if (!vaultPath) { emit({}); return; }
 

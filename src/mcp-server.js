@@ -14,6 +14,7 @@ const { ensureOrCreateDefaultVault } = require('./vault-detector');
 const syncEngine = require('./sync-engine');
 const toolsEngine = require('./tools-engine');
 const workspaceRouter = require('./workspace-router');
+const fastCtx = require('./project-context-fast');
 const { PLUGIN_VERSION } = require('./version');
 const mcpAppUi = require('./mcp-app-ui');
 
@@ -75,281 +76,270 @@ function resolveProjectName(args = {}) {
 const TOOLS = [
   {
     name: 'obsidian_project_context',
-    description: 'Snapshot compacto (<200 tokens) del proyecto activo: stack, antipatrones, ultima sesion y skills.',
+    description: 'Compact project snapshot: stack, antipatterns, last session, skills.',
     inputSchema: {
       type: 'object',
       properties: {
-        project: { type: 'string', description: 'Nombre del proyecto (opcional)' },
-        workspacePath: { type: 'string', description: 'Ruta absoluta del workspace activo (recomendado en Antigravity App)' },
+        project: { type: 'string' },
+        workspacePath: { type: 'string' },
       },
     },
   },
   {
     name: 'obsidian_triage',
-    description: 'Triage BM25 ultra-compacto (<80 tokens) sobre memorias, skills y blueprints del vault.',
+    description: 'Fast BM25 + 1-hop graph triage over memories, skills, and blueprints.',
     inputSchema: {
       type: 'object',
       properties: {
-        query: { type: 'string', description: 'Terminos clave, error o tema' },
-        project: { type: 'string', description: 'Proyecto activo para priorizar resultados (opcional)' },
-        limit: { type: 'number', description: 'Max memorias a retornar (default 2)' },
+        query: { type: 'string' },
+        project: { type: 'string' },
+        limit: { type: 'number' },
       },
       required: ['query'],
     },
   },
   {
     name: 'obsidian_peek',
-    description: 'Extrae resumen y solucion tecnica de una nota sin leer metadatos ni relleno.',
+    description: 'Extract summary and solution from a vault note without boilerplate.',
     inputSchema: {
       type: 'object',
-      properties: {
-        noteName: { type: 'string', description: 'Titulo o ruta relativa de la nota' },
-      },
+      properties: { noteName: { type: 'string' } },
       required: ['noteName'],
     },
   },
   {
     name: 'obsidian_search',
-    description: 'Busca notas en el vault por texto o carpeta Hermes.',
+    description: 'Search vault notes by text and folder.',
     inputSchema: {
       type: 'object',
       properties: {
-        query: { type: 'string', description: 'Termino de busqueda' },
-        folder: { type: 'string', enum: ['Memoria', 'Skills', 'Proyectos', 'Sesiones', 'Todas'], description: 'Carpeta (default Todas)' },
-        limit: { type: 'number', description: 'Max resultados (default 8)' },
+        query: { type: 'string' },
+        folder: { type: 'string', enum: ['Memoria', 'Skills', 'Proyectos', 'Sesiones', 'Todas'] },
+        limit: { type: 'number' },
       },
       required: ['query'],
     },
   },
   {
     name: 'obsidian_read_note',
-    description: 'Lee una nota de Obsidian con limite de caracteres y paginacion.',
+    description: 'Read a vault note with maxChars pagination.',
     inputSchema: {
       type: 'object',
       properties: {
-        noteNameOrPath: { type: 'string', description: 'Nombre o ruta relativa de la nota' },
-        maxChars: { type: 'number', description: 'Limite de caracteres (default 4000)' },
-        offset: { type: 'number', description: 'Desplazamiento inicial en caracteres (default 0)' },
+        noteNameOrPath: { type: 'string' },
+        maxChars: { type: 'number' },
+        offset: { type: 'number' },
       },
       required: ['noteNameOrPath'],
     },
   },
   {
     name: 'obsidian_save_memory',
-    description: 'Guarda solucion tecnica, causa raiz o decision arquitectonica en 00_Agente/Memorias/.',
+    description: 'Save technical fix, root cause, or ADR to 00_Agente/Memorias/.',
     inputSchema: {
       type: 'object',
       properties: {
-        title: { type: 'string', description: 'Titulo de la memoria' },
-        content: { type: 'string', description: 'Contenido tecnico en Markdown' },
-        summary: { type: 'string', description: 'Resumen de 1-2 frases' },
-        category: { type: 'string', description: 'Categoria (bugfix, arquitectura, backend, etc.)' },
-        tags: { type: 'array', items: { type: 'string' }, description: 'Etiquetas' },
-        project: { type: 'string', description: 'Proyecto vinculado' },
-        workspacePath: { type: 'string', description: 'Ruta del workspace activo (opcional)' },
+        title: { type: 'string' },
+        content: { type: 'string' },
+        summary: { type: 'string' },
+        category: { type: 'string' },
+        tags: { type: 'array', items: { type: 'string' } },
+        project: { type: 'string' },
+        workspacePath: { type: 'string' },
       },
       required: ['title', 'content'],
     },
   },
   {
     name: 'memory_update',
-    description: 'Actualiza memoria acotada Hermes en 00_Agente/ (USER.md <=1500c, MEMORY.md <=2500c).',
+    description: 'Update bounded USER.md (<=1500c) or MEMORY.md (<=2500c).',
     inputSchema: {
       type: 'object',
       properties: {
-        target: { type: 'string', enum: ['USER.md', 'MEMORY.md'], description: 'Archivo destino' },
-        operation: { type: 'string', enum: ['append', 'replace', 'prune'], description: 'Operacion' },
-        content: { type: 'string', description: 'Texto a anadir o reemplazar' },
+        target: { type: 'string', enum: ['USER.md', 'MEMORY.md'] },
+        operation: { type: 'string', enum: ['append', 'replace', 'prune'] },
+        content: { type: 'string' },
       },
       required: ['target', 'operation', 'content'],
     },
   },
   {
     name: 'skill_get',
-    description: 'Lee procedimiento operativo de una skill viva desde 01_Skills/ o .agents/skills/.',
+    description: 'Read skill playbook from 01_Skills/ or .agents/skills/.',
     inputSchema: {
       type: 'object',
       properties: {
-        skill_name: { type: 'string', description: 'Nombre de la skill' },
-        workspacePath: { type: 'string', description: 'Ruta del workspace para skills locales (opcional)' },
+        skill_name: { type: 'string' },
+        workspacePath: { type: 'string' },
       },
       required: ['skill_name'],
     },
   },
   {
     name: 'skill_save',
-    description: 'Crea o actualiza una skill procedural en 01_Skills/ y Antigravity (global o project).',
+    description: 'Create or update a procedural skill (global or project).',
     inputSchema: {
       type: 'object',
       properties: {
-        skill_name: { type: 'string', description: 'Nombre de la skill (kebab-case o snake_case)' },
-        content: { type: 'string', description: 'Instrucciones operativas en Markdown' },
-        description: { type: 'string', description: 'Descripcion breve (opcional)' },
-        scope: { type: 'string', enum: ['global', 'project'], description: 'Ambito: global o project (default global)' },
-        version_bump: { type: 'boolean', description: 'Incrementa version menor' },
-        triggers: { type: 'array', items: { type: 'string' }, description: 'Palabras clave activadoras' },
-        workspacePath: { type: 'string', description: 'Ruta del workspace si scope=project' },
+        skill_name: { type: 'string' },
+        content: { type: 'string' },
+        description: { type: 'string' },
+        scope: { type: 'string', enum: ['global', 'project'] },
+        version_bump: { type: 'boolean' },
+        triggers: { type: 'array', items: { type: 'string' } },
+        workspacePath: { type: 'string' },
       },
       required: ['skill_name', 'content'],
     },
   },
   {
     name: 'obsidian_antipattern',
-    description: 'Gestiona trampas y errores prohibidos de un proyecto (add|list) sincronizados a .agents/rules/.',
+    description: 'Manage project antipatterns (add|remove|list) synced to .agents/rules/.',
     inputSchema: {
       type: 'object',
       properties: {
-        action: { type: 'string', enum: ['add', 'list'], description: 'Accion a ejecutar' },
-        rule: { type: 'string', description: 'Regla prohibida (requerido en action=add)' },
-        project: { type: 'string', description: 'Nombre del proyecto (opcional)' },
-        workspacePath: { type: 'string', description: 'Ruta del workspace activo (opcional)' },
+        action: { type: 'string', enum: ['add', 'remove', 'list'] },
+        rule: { type: 'string' },
+        project: { type: 'string' },
+        workspacePath: { type: 'string' },
       },
       required: ['action'],
     },
   },
   {
     name: 'obsidian_session',
-    description: 'Gestiona checkpoints de sesion en 03_Sesiones/ (save|last|list|recall|prune).',
+    description: 'Manage session checkpoints in 03_Sesiones/ (save|last|list|recall|prune).',
     inputSchema: {
       type: 'object',
       properties: {
-        action: { type: 'string', enum: ['save', 'last', 'list', 'recall', 'prune'], description: 'Operacion de sesion' },
-        project: { type: 'string', description: 'Nombre del proyecto' },
-        summary: { type: 'string', description: 'Resumen (requerido en save)' },
-        content: { type: 'string', description: 'Detalles tecnicos (save)' },
-        query: { type: 'string', description: 'Termino a buscar (recall)' },
-        limit: { type: 'number', description: 'Limite de resultados (list/recall)' },
-        max_days: { type: 'number', description: 'Dias maximos a retener (prune, default 30)' },
-        keep_per_project: { type: 'number', description: 'Sesiones minimas por proyecto (prune, default 3)' },
-        dry_run: { type: 'boolean', description: 'Simular poda (prune)' },
-        workspacePath: { type: 'string', description: 'Ruta del workspace activo (opcional)' },
+        action: { type: 'string', enum: ['save', 'last', 'list', 'recall', 'prune'] },
+        project: { type: 'string' },
+        summary: { type: 'string' },
+        content: { type: 'string' },
+        query: { type: 'string' },
+        limit: { type: 'number' },
+        max_days: { type: 'number' },
+        keep_per_project: { type: 'number' },
+        dry_run: { type: 'boolean' },
+        workspacePath: { type: 'string' },
       },
       required: ['action'],
     },
   },
   {
     name: 'obsidian_learn',
-    description: 'Persiste preferencia global o regla de proyecto ([Proyecto] regla) en Obsidian y .agents/rules/.',
+    description: 'Persist global preference or project rule ([Project] rule).',
     inputSchema: {
       type: 'object',
       properties: {
-        habit: { type: 'string', description: 'Preferencia o regla obligatoria' },
-        project: { type: 'string', description: 'Proyecto especifico (opcional)' },
-        workspacePath: { type: 'string', description: 'Ruta del workspace activo (opcional)' },
+        habit: { type: 'string' },
+        project: { type: 'string' },
+        workspacePath: { type: 'string' },
       },
       required: ['habit'],
     },
   },
   {
     name: 'obsidian_tool',
-    description: 'Gestiona herramientas dinamicas instaladas por el usuario (list|install|create|run|uninstall).',
+    description: 'Manage user dynamic CLI tools (list|install|create|run|uninstall).',
     inputSchema: {
       type: 'object',
       properties: {
-        action: { type: 'string', enum: ['list', 'install', 'create', 'run', 'uninstall'], description: 'Operacion' },
-        repoUrl: { type: 'string', description: 'URL repo GitHub (install)' },
-        name: { type: 'string', description: 'Nombre de herramienta (create/install)' },
-        description: { type: 'string', description: 'Descripcion (create/install)' },
-        command: { type: 'string', description: 'Comando ejecutable (create)' },
-        type: { type: 'string', enum: ['cli', 'script'], description: 'Tipo (create)' },
-        toolName: { type: 'string', description: 'Nombre o id de herramienta (run/uninstall)' },
-        args: { type: 'array', items: { type: 'string' }, description: 'Argumentos (run)' },
+        action: { type: 'string', enum: ['list', 'install', 'create', 'run', 'uninstall'] },
+        repoUrl: { type: 'string' },
+        name: { type: 'string' },
+        description: { type: 'string' },
+        command: { type: 'string' },
+        type: { type: 'string', enum: ['cli', 'script'] },
+        toolName: { type: 'string' },
+        args: { type: 'array', items: { type: 'string' } },
       },
       required: ['action'],
     },
   },
   {
     name: 'obsidian_status',
-    description: 'Estado de conexion del vault y estadisticas compactas.',
-    inputSchema: {
-      type: 'object',
-      properties: {},
-    },
+    description: 'Vault connection status and compact stats.',
+    inputSchema: { type: 'object', properties: {} },
   },
   {
     name: 'obsidian_sync_all',
-    description: 'Sincroniza skills, memorias, proyecto y manifest del vault.',
+    description: 'Sync vault skills, memories, KIs, project, manifest, and optional team knowledge.',
     inputSchema: {
       type: 'object',
       properties: {
-        workspacePath: { type: 'string', description: 'Ruta del workspace activo (opcional)' },
-        syncToKnowledge: { type: 'boolean', description: 'Exportar tambien a knowledge/ (default false)' },
-        syncTeam: { type: 'boolean', description: 'Sincronizar tambien memorias de equipo en .agents/knowledge/ (default false)' },
+        workspacePath: { type: 'string' },
+        syncToKnowledge: { type: 'boolean' },
+        syncTeam: { type: 'boolean' },
       },
     },
   },
   {
     name: 'obsidian_open_note',
-    description: 'Abre una nota en la aplicacion Obsidian Desktop.',
+    description: 'Open note in Obsidian Desktop.',
     inputSchema: {
       type: 'object',
-      properties: {
-        notePath: { type: 'string', description: 'Ruta relativa o nombre de nota' },
-      },
+      properties: { notePath: { type: 'string' } },
       required: ['notePath'],
     },
   },
   {
     name: 'obsidian_workspace_scope',
-    description: 'Asigna skills/MCPs de pool, reglas fijas, lectura obligatoria y triggers por intencion (PreInvocation/PreToolUse) por carpeta.',
+    description: 'Per-folder zero-token skill/MCP pool routing, skill gates, and intent triggers.',
     inputSchema: {
       type: 'object',
       properties: {
-        action: { type: 'string', enum: ['inspect', 'configure', 'remove', 'pool_move', 'pool_import', 'pool_restore', 'set_trigger', 'remove_trigger', 'list_triggers', 'recommend', 'audit', 'list_routes'], description: 'Operacion de scoping' },
-        workspacePath: { type: 'string', description: 'Ruta absoluta de la carpeta/proyecto' },
-        id: { type: 'string', description: 'ID unico de ruta o trigger' },
-        match: { type: 'array', items: { type: 'string' }, description: 'Patrones de carpeta/glob (vacio = global en triggers)' },
-        skills: { type: 'array', items: { type: 'string' }, description: 'Skills del pool a montar o activar' },
-        mandatorySkills: { type: 'array', items: { type: 'string' }, description: 'Skills a inyectar por hook SessionStart en este proyecto' },
-        readAllSkills: { type: 'boolean', description: 'true exige leer TODAS las skills locales y montadas del proyecto' },
-        enforceSkillRead: { type: 'boolean', description: 'true bloquea ediciones via PreToolUse hasta leer skills obligatorias' },
-        plugins: { type: 'array', items: { type: 'string' }, description: 'Plugins/MCPs del pool a montar en .agents/plugins.json' },
-        projectRules: { type: 'array', items: { type: 'string' }, description: 'Reglas siempre activas escritas en .agents/rules/workflow-rules.md' },
-        hookHint: { type: 'string', description: 'Directiva compacta inyectada en SessionStart solo en este proyecto' },
-        projectHooks: { type: 'object', description: 'Hooks nativos a fusionar en .agents/hooks.json (opcional)' },
-        obsidianContext: { type: 'boolean', description: 'false silencia el contexto Obsidian en esta carpeta (default true)' },
-        gitExclude: { type: 'boolean', description: 'Anade .agents/*.json/rules a .git/info/exclude (opcional)' },
-        keywords: { type: 'array', items: { type: 'string' }, description: 'Palabras clave que disparan el trigger PreInvocation (set_trigger)' },
-        regex: { type: 'string', description: 'Regex opcional para disparar el trigger PreInvocation (set_trigger)' },
-        ruleHint: { type: 'string', description: 'Regla compacta inyectada cuando salta el trigger (set_trigger)' },
-        repeatPerTurn: { type: 'boolean', description: 'true dispara el trigger en cada turno que coincida (default una vez por sesion)' },
-        kind: { type: 'string', enum: ['skill', 'mcp'], description: 'Tipo para pool_move (default skill)' },
-        name: { type: 'string', description: 'Nombre de skill o servidor MCP para pool_move/pool_import/pool_restore' },
-        sourcePath: { type: 'string', description: 'Ruta origen de carpeta de skill (con SKILL.md) para pool_import' },
-        overwrite: { type: 'boolean', description: 'Sobrescribir si ya existe en pool' },
-        cleanMaterialized: { type: 'boolean', description: 'Limpiar .agents/skills.json y plugins.json al eliminar ruta' },
+        action: { type: 'string', enum: ['inspect', 'configure', 'remove', 'pool_move', 'pool_import', 'pool_restore', 'set_trigger', 'remove_trigger', 'list_triggers', 'recommend', 'audit', 'list_routes'] },
+        workspacePath: { type: 'string' },
+        id: { type: 'string' },
+        match: { type: 'array', items: { type: 'string' } },
+        skills: { type: 'array', items: { type: 'string' } },
+        mandatorySkills: { type: 'array', items: { type: 'string' } },
+        readAllSkills: { type: 'boolean' },
+        enforceSkillRead: { type: 'boolean' },
+        plugins: { type: 'array', items: { type: 'string' } },
+        projectRules: { type: 'array', items: { type: 'string' } },
+        hookHint: { type: 'string' },
+        projectHooks: { type: 'object' },
+        obsidianContext: { type: 'boolean' },
+        gitExclude: { type: 'boolean' },
+        keywords: { type: 'array', items: { type: 'string' } },
+        regex: { type: 'string' },
+        ruleHint: { type: 'string' },
+        repeatPerTurn: { type: 'boolean' },
+        kind: { type: 'string', enum: ['skill', 'mcp'] },
+        name: { type: 'string' },
+        sourcePath: { type: 'string' },
+        overwrite: { type: 'boolean' },
+        cleanMaterialized: { type: 'boolean' },
       },
       required: ['action'],
     },
   },
   {
     name: 'obsidian_consolidate',
-    description: 'Audita y consolida el vault: detecta memorias duplicadas, referencias rotas, notas huerfanas y solapes con KIs nativos.',
+    description: 'Audit and safely archive duplicate/stale vault memories and broken refs.',
     inputSchema: {
       type: 'object',
       properties: {
-        dryRun: { type: 'boolean', description: 'Solo auditar sin mover archivos (default true)' },
-        archive: { type: 'boolean', description: 'Mover duplicados a 99_Archivo/Memorias/ cuando dryRun=false' },
-        staleDays: { type: 'number', description: 'Dias de inactividad para marcar huerfanas (default 120)' },
-        duplicateThreshold: { type: 'number', description: 'Umbral Jaccard 0.4-0.99 (default 0.72)' },
-        workspacePath: { type: 'string', description: 'Ruta del workspace para detectar archivos borrados' },
-        project: { type: 'string', description: 'Proyecto opcional para acotar auditoria' },
+        dryRun: { type: 'boolean' },
+        archive: { type: 'boolean' },
+        staleDays: { type: 'number' },
+        duplicateThreshold: { type: 'number' },
+        workspacePath: { type: 'string' },
+        project: { type: 'string' },
       },
     },
   },
   {
     name: 'obsidian_hub_ui',
-    description: 'Abre el panel interactivo nativo de Obsidian Brain (grafo, memorias, proyectos, higiene y scope pool) en Antigravity 2.0.',
+    description: 'Open Obsidian Brain interactive UI panel.',
     inputSchema: {
       type: 'object',
-      properties: {
-        workspacePath: { type: 'string', description: 'Ruta del workspace activo (opcional)' },
-      },
+      properties: { workspacePath: { type: 'string' } },
     },
     _meta: {
-      ui: {
-        resourceUri: mcpAppUi.APP_RESOURCE_URI,
-      },
+      ui: { resourceUri: mcpAppUi.APP_RESOURCE_URI },
       'com.google.antigravity/ui': {
         entrypoints: [
           { type: 'aux_pane', title: 'Obsidian Brain' },
@@ -360,19 +350,41 @@ const TOOLS = [
   },
   {
     name: 'obsidian_ui_action',
-    description: 'Acciones internas exclusivas de la interfaz MCP App de Obsidian Brain.',
+    description: 'Internal app-only UI actions for Obsidian Brain.',
     inputSchema: {
       type: 'object',
       properties: {
-        action: { type: 'string', enum: ['refresh', 'read_note', 'save_note', 'save_memory', 'add_antipattern', 'sync_now', 'team_sync', 'consolidate', 'open_obsidian'] },
+        action: {
+          type: 'string',
+          enum: [
+            'refresh', 'read_note', 'save_note', 'delete_note',
+            'save_memory', 'add_antipattern', 'remove_antipattern',
+            'prune_sessions', 'save_skill', 'delete_skill',
+            'save_settings', 'pool_move', 'pool_restore',
+            'set_trigger', 'remove_trigger', 'remove_route',
+            'sync_now', 'team_sync', 'consolidate', 'open_obsidian',
+          ],
+        },
         notePath: { type: 'string' },
+        mode: { type: 'string', enum: ['archive', 'delete'] },
         title: { type: 'string' },
         summary: { type: 'string' },
         content: { type: 'string' },
         project: { type: 'string' },
         rule: { type: 'string' },
+        name: { type: 'string' },
+        description: { type: 'string' },
+        kind: { type: 'string', enum: ['skill', 'mcp'] },
+        id: { type: 'string' },
+        keywords: { type: 'array', items: { type: 'string' } },
+        skills: { type: 'array', items: { type: 'string' } },
+        ruleHint: { type: 'string' },
+        maxDays: { type: 'number' },
+        keepPerProject: { type: 'number' },
         dryRun: { type: 'boolean' },
         archive: { type: 'boolean' },
+        cleanMaterialized: { type: 'boolean' },
+        settings: { type: 'object' },
         workspacePath: { type: 'string' },
       },
       required: ['action'],
@@ -385,7 +397,38 @@ const TOOLS = [
   },
 ];
 
+function computeTokenMetrics(vaultPath, bridgeSettings) {
+  const skillInstaller = require('./skill-installer');
+  let ruleBytes = 0;
+  try {
+    const rulePath = skillInstaller.getNativePluginRulePath()
+      || path.join(skillInstaller.getGlobalConfigDir(), 'rules', 'obsidian-brain.md');
+    if (rulePath && fs.existsSync(rulePath)) {
+      ruleBytes = fs.statSync(rulePath).size;
+    }
+  } catch (e) {}
+  const quotas = syncEngine.getHermesQuotas(vaultPath) || {};
+  const modelToolsCount = TOOLS.filter((t) => {
+    const vis = t._meta && t._meta.ui && t._meta.ui.visibility;
+    return !(Array.isArray(vis) && vis.length > 0 && !vis.includes('model'));
+  }).length;
+  return {
+    tokenProfile: bridgeSettings.tokenProfile,
+    alwaysOnRuleBytes: ruleBytes,
+    alwaysOnRuleEstTokens: Math.ceil(ruleBytes / 4),
+    sessionStartBudgetChars: bridgeSettings.sessionStartEnabled ? bridgeSettings.sessionStartMaxChars : 0,
+    sessionStartEstTokens: bridgeSettings.sessionStartEnabled ? Math.ceil(bridgeSettings.sessionStartMaxChars / 4) : 0,
+    recallBudgetChars: bridgeSettings.autoRecall ? bridgeSettings.recallMaxChars : 0,
+    modelToolsCount,
+    userChars: quotas.userChars || 0,
+    userMax: quotas.userLimit || syncEngine.HERMES_USER_MAX_CHARS || 1500,
+    memoryChars: quotas.memChars || 0,
+    memoryMax: quotas.memLimit || syncEngine.HERMES_MEMORY_MAX_CHARS || 2500,
+  };
+}
+
 function buildHubSnapshot(vaultPath, workspacePath) {
+  const skillInstaller = require('./skill-installer');
   syncEngine.ensureVaultStructure(vaultPath);
   const stats = syncEngine.getVaultStats(vaultPath);
   const manifest = syncEngine.getContextManifest(vaultPath);
@@ -401,6 +444,35 @@ function buildHubSnapshot(vaultPath, workspacePath) {
   const nativeKnowledgeItems = syncEngine.listNativeKnowledgeItems();
   const routesCfg = workspaceRouter.loadRoutesConfig();
   const audit = workspaceRouter.auditGlobalScope();
+  const bridgeState = skillInstaller.resolveBridgeState(vaultPath);
+  const fastSettings = fastCtx.loadBridgeSettingsFast();
+
+  // Sessions list (newest first)
+  const sesDir = path.join(vaultPath, '03_Sesiones');
+  const sessions = [];
+  if (fs.existsSync(sesDir)) {
+    try {
+      const files = fs.readdirSync(sesDir)
+        .filter((f) => f.endsWith('.md') && !f.startsWith('00'))
+        .map((f) => {
+          const fp = path.join(sesDir, f);
+          const st = fs.statSync(fp);
+          return { f, fp, mtime: st.mtimeMs };
+        })
+        .sort((a, b) => b.mtime - a.mtime)
+        .slice(0, 60);
+      for (const item of files) {
+        const base = item.f.replace(/\.md$/, '');
+        const dm = base.match(/^(\d{4}-\d{2}-\d{2})\s*-\s*(.+)$/);
+        sessions.push({
+          name: base,
+          date: dm ? dm[1] : new Date(item.mtime).toISOString().split('T')[0],
+          project: dm ? dm[2] : 'General',
+          relPath: `03_Sesiones/${item.f}`,
+        });
+      }
+    } catch (e) {}
+  }
 
   const rawGraphNodes = (graph.nodes || []).slice(0, 260);
   const rawGraphEdges = (graph.links || graph.edges || []).slice(0, 600);
@@ -428,6 +500,14 @@ function buildHubSnapshot(vaultPath, workspacePath) {
       updated: m.updated || '',
       links: m.links || [],
     })),
+    skills: (manifest.skills || []).slice(0, 100).map((s) => ({
+      name: s.name,
+      scope: s.scope || 'global',
+      project: s.project || '',
+      description: s.description || '',
+      relPath: s.relPath || '',
+    })),
+    sessions,
     projects,
     graph: {
       nodes: normalizedNodes,
@@ -442,11 +522,26 @@ function buildHubSnapshot(vaultPath, workspacePath) {
       archived: hygiene.archived,
     },
     nativeKnowledgeItems,
+    settings: {
+      aiName: bridgeState.aiName,
+      userCallsign: bridgeState.userCallsign,
+      personality: bridgeState.personality,
+      language: bridgeState.bridgeConfig.language || 'auto',
+      tokenProfile: bridgeState.tokenProfile || fastSettings.tokenProfile,
+      sessionStartEnabled: bridgeState.sessionStartEnabled !== false,
+      autoRecall: bridgeState.autoRecall !== false,
+      autoCheckpoint: bridgeState.autoCheckpoint !== false,
+      proactiveLookup: bridgeState.proactiveLookup !== false,
+      autoSave: bridgeState.autoSave !== false,
+    },
+    tokenMetrics: computeTokenMetrics(vaultPath, fastSettings),
     scope: {
       routes: routesCfg.routes || [],
       triggers: routesCfg.triggers || [],
       poolSkills: (audit.pool && audit.pool.skills) || [],
       poolPlugins: (audit.pool && audit.pool.plugins) || [],
+      globalSkills: (audit.global && audit.global.skills) || [],
+      globalMcps: (audit.global && audit.global.mcpServers) || [],
     },
   };
 }
@@ -802,6 +897,18 @@ async function executeTool(name, args = {}) {
               text: result.error
                 ? `Error: ${result.error}`
                 : `Anti-patron guardado para "${pName}" y sincronizado a .agents/rules/project-rules.md: PROHIBIDO: ${args.rule}`,
+            }],
+          };
+        }
+        if (action === 'remove') {
+          if (!args.rule) {
+            return { isError: true, content: [{ type: 'text', text: 'Falta parametro requerido: rule' }] };
+          }
+          const result = syncEngine.removeProjectAntipattern(vaultPath, pName, args.rule, ws);
+          return {
+            content: [{
+              type: 'text',
+              text: `Anti-patron eliminado (${result.removed}) en "${pName}".`,
             }],
           };
         }
@@ -1258,6 +1365,110 @@ async function executeTool(name, args = {}) {
           });
           const snapshot = buildHubSnapshot(vaultPath, ws);
           return { content: [{ type: 'text', text: 'Auditoria completada.' }], structuredContent: snapshot };
+        }
+        if (action === 'delete_note') {
+          const found = findNoteInVault(vaultPath, args.notePath);
+          if (!found || !isPathInsideVault(vaultPath, found)) {
+            return { isError: true, content: [{ type: 'text', text: `Nota no encontrada: ${args.notePath}` }] };
+          }
+          const rel = path.relative(vaultPath, found).replace(/\\/g, '/');
+          const res = syncEngine.deleteOrArchiveNote(vaultPath, rel, args.mode === 'delete' ? 'delete' : 'archive');
+          if (res.status !== 'ok') {
+            return { isError: true, content: [{ type: 'text', text: res.error || 'Error eliminando nota.' }] };
+          }
+          const snapshot = buildHubSnapshot(vaultPath, ws);
+          return { content: [{ type: 'text', text: JSON.stringify(res) }], structuredContent: snapshot };
+        }
+        if (action === 'remove_antipattern') {
+          if (!args.project || !args.rule) {
+            return { isError: true, content: [{ type: 'text', text: 'Se requiere project y rule.' }] };
+          }
+          syncEngine.removeProjectAntipattern(vaultPath, args.project, args.rule, ws);
+          const snapshot = buildHubSnapshot(vaultPath, ws);
+          return { content: [{ type: 'text', text: 'Antipatron eliminado.' }], structuredContent: snapshot };
+        }
+        if (action === 'prune_sessions') {
+          const res = syncEngine.pruneSessions(vaultPath, {
+            maxDays: Number(args.maxDays) || 30,
+            keepPerProject: Number(args.keepPerProject) || 3,
+            dryRun: args.dryRun === true,
+          });
+          const snapshot = buildHubSnapshot(vaultPath, ws);
+          return { content: [{ type: 'text', text: JSON.stringify(res) }], structuredContent: { ...snapshot, lastPrune: res } };
+        }
+        if (action === 'save_skill') {
+          if (!args.name || !args.content) {
+            return { isError: true, content: [{ type: 'text', text: 'Se requiere name y content.' }] };
+          }
+          const res = syncEngine.saveHermesSkill(vaultPath, {
+            skill_name: args.name,
+            description: args.description || '',
+            content: args.content,
+          });
+          if (res && res.isError) {
+            return { isError: true, content: [{ type: 'text', text: res.error }] };
+          }
+          syncEngine.buildContextManifest(vaultPath);
+          const snapshot = buildHubSnapshot(vaultPath, ws);
+          return { content: [{ type: 'text', text: 'Skill guardada.' }], structuredContent: snapshot };
+        }
+        if (action === 'delete_skill') {
+          if (!args.name) return { isError: true, content: [{ type: 'text', text: 'Se requiere name.' }] };
+          syncEngine.deleteSkill(vaultPath, args.name);
+          syncEngine.buildContextManifest(vaultPath);
+          const snapshot = buildHubSnapshot(vaultPath, ws);
+          return { content: [{ type: 'text', text: 'Skill eliminada.' }], structuredContent: snapshot };
+        }
+        if (action === 'save_settings') {
+          const skillInstaller = require('./skill-installer');
+          const s = (args.settings && typeof args.settings === 'object') ? args.settings : {};
+          skillInstaller.refreshBrainRule(vaultPath, {
+            aiName: s.aiName,
+            userCallsign: s.userCallsign,
+            personality: s.personality,
+            personalityConfigured: true,
+            language: s.language,
+            tokenProfile: s.tokenProfile,
+            sessionStartEnabled: s.sessionStartEnabled,
+            autoRecall: s.autoRecall,
+            autoCheckpoint: s.autoCheckpoint,
+            proactiveLookup: s.proactiveLookup,
+            autoSave: s.autoSave,
+          });
+          const snapshot = buildHubSnapshot(vaultPath, ws);
+          return { content: [{ type: 'text', text: 'Ajustes aplicados.' }], structuredContent: snapshot };
+        }
+        if (action === 'pool_move') {
+          const kind = (args.kind || 'skill').toLowerCase();
+          if (kind === 'mcp') workspaceRouter.moveMcpToPool(args.name, { overwrite: true });
+          else workspaceRouter.moveSkillToPool(args.name, { overwrite: true });
+          const snapshot = buildHubSnapshot(vaultPath, ws);
+          return { content: [{ type: 'text', text: 'Movido al pool zero-token.' }], structuredContent: snapshot };
+        }
+        if (action === 'pool_restore') {
+          workspaceRouter.restoreSkillFromPool(args.name, { overwrite: true });
+          const snapshot = buildHubSnapshot(vaultPath, ws);
+          return { content: [{ type: 'text', text: 'Skill restaurada desde el pool.' }], structuredContent: snapshot };
+        }
+        if (action === 'set_trigger') {
+          workspaceRouter.setIntentTrigger({
+            id: args.id,
+            keywords: args.keywords,
+            skills: args.skills,
+            ruleHint: args.ruleHint,
+          });
+          const snapshot = buildHubSnapshot(vaultPath, ws);
+          return { content: [{ type: 'text', text: 'Trigger guardado.' }], structuredContent: snapshot };
+        }
+        if (action === 'remove_trigger') {
+          workspaceRouter.removeIntentTrigger(args.id || args.name);
+          const snapshot = buildHubSnapshot(vaultPath, ws);
+          return { content: [{ type: 'text', text: 'Trigger eliminado.' }], structuredContent: snapshot };
+        }
+        if (action === 'remove_route') {
+          workspaceRouter.removeWorkspaceRoute({ id: args.id, cleanMaterialized: args.cleanMaterialized === true });
+          const snapshot = buildHubSnapshot(vaultPath, ws);
+          return { content: [{ type: 'text', text: 'Ruta eliminada.' }], structuredContent: snapshot };
         }
         if (action === 'open_obsidian') {
           const vaultName = path.basename(vaultPath);

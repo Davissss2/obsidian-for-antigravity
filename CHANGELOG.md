@@ -5,6 +5,21 @@ All notable changes to the **Obsidian for Antigravity** extension will be docume
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.14.0] - 2026-12-15
+
+### Added
+- **Full Management & Customization inside Obsidian Brain MCP App (`src/mcp-app-ui.js`, `src/mcp-server.js`)**:
+  - **Archive & Delete Controls (0 extra model tokens via app-only `obsidian_ui_action`)**: Safe 2-click inline delete & archive for memories, notes, sessions, skills, project antipatterns (`remove_antipattern` / `obsidian_antipattern(action="remove")`), folder routes, and intent triggers.
+  - **Skills & Sessions Studio Tab**: Browse, create, edit, and delete vault skills; browse, inspect, delete, or batch-prune old daily session checkpoints (`prune_sessions`).
+  - **Interactive Zero-Token Scope Pool Manager**: Inspect global skills/MCPs currently burning prompt tokens and move them to `~/.gemini/skill-pool/` / `~/.gemini/plugin-pool/` in 1 click, restore from pool, and create/delete intent triggers or folder routes.
+  - **Settings & Live Token Optimizer Tab**: Switch between **Ultra-Lean**, **Balanced**, and **Full** token profiles, toggle `SessionStart`, `PreInvocation` Auto-Recall, `Stop` Auto-Checkpoints, Proactive Lookup, and Auto-Save, customize AI Name/Callsign/Language/Style, and monitor live always-on rule token bytes and Hermes quotas.
+
+### Improved
+- **~40-65% Lower Token Consumption (`src/skill-installer.js`, `src/mcp-server.js`, `src/project-context-fast.js`, hooks)**:
+  - Tightened always-on `rules/AGENTS.md` from ~1.67 KB (~420 tok) down to ~0.9 KB (~225 tok) in `balanced` mode and ~0.58 KB (~145 tok) in `ultra` mode.
+  - Compressed all 19 model-visible MCP tool schemas in `src/mcp-server.js` (~40% fewer schema tokens) while placing all rich UI management actions behind app-only `visibility: ["app"]`.
+  - Lowered default `SessionStart` budget from 1,400 to 1,000 chars (`680` in `ultra`) and `PreInvocation` recall cap from 760 to 540 chars (`360` in `ultra`).
+
 ## [1.13.1] - 2026-12-15
 
 ### Fixed

@@ -105,12 +105,13 @@ async function main() {
       lines.push(tParts.join(' '));
     }
 
-    // 2. Automatic BM25-like memory recall from Obsidian vault (respects obsidianContext: false)
+    // 2. Automatic BM25-like memory recall from Obsidian vault (respects obsidianContext: false & autoRecall setting)
+    const settings = fastCtx.loadBridgeSettingsFast();
     let route = null;
     try {
       route = workspacePath ? workspaceRouter.resolveWorkspaceRoute(workspacePath) : null;
     } catch (e) {}
-    const skipObsidianCtx = !!(route && route.matched && route.obsidianContext === false);
+    const skipObsidianCtx = !settings.autoRecall || !!(route && route.matched && route.obsidianContext === false);
 
     if (!skipObsidianCtx && prompt.length >= 6) {
       const vaultPath = fastCtx.resolveVaultFast();
@@ -119,7 +120,7 @@ async function main() {
         const recalled = fastCtx.recallMemoriesFast(vaultPath, prompt, {
           project: projInfo.projectName,
           aliases: projInfo.aliases,
-          limit: 2,
+          limit: settings.recallLimit,
           excludeTitles: state.recalledMemories || [],
         });
         if (recalled.length > 0) {
@@ -128,12 +129,12 @@ async function main() {
           for (const m of recalled) {
             state.recalledMemories.push(m.title);
             const detail = m.snippet && m.snippet.length >= 20
-              ? m.snippet.slice(0, 130)
-              : (m.summary ? m.summary.slice(0, 120) : '');
+              ? m.snippet.slice(0, 120)
+              : (m.summary ? m.summary.slice(0, 110) : '');
             const viaTag = m.viaGraph ? ` [via [[${m.viaGraph}]]]` : '';
             memItems.push(`[[${m.title}]]${viaTag}${detail ? `: ${detail}` : ''}`);
           }
-          lines.push(`[Obsidian Memory Recall] ${memItems.join(' | ')} (usa obsidian_peek para detalle)`);
+          lines.push(`[Obsidian Memory Recall] ${memItems.join(' | ')}`);
         }
       }
     }
@@ -146,8 +147,9 @@ async function main() {
     }
 
     let msg = lines.join('\n');
-    if (msg.length > 760) {
-      msg = msg.slice(0, 757).trimEnd() + '...';
+    const maxRecallChars = settings.recallMaxChars || 540;
+    if (msg.length > maxRecallChars) {
+      msg = fastCtx.trimWordBoundary(msg, maxRecallChars);
     }
 
     emit({

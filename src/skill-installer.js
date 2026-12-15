@@ -234,6 +234,17 @@ function resolveBridgeState(targetVaultPath, options = {}) {
   const personality = personalityInfo.personality;
   const personalityConfigured = personalityInfo.configured;
   const manualRule = options.manualRule !== undefined ? !!options.manualRule : !!existingConfig.manualRule;
+  const rawProfile = String(options.tokenProfile !== undefined ? options.tokenProfile : (existingConfig.tokenProfile || 'balanced')).toLowerCase();
+  const tokenProfile = ['ultra', 'balanced', 'full'].includes(rawProfile) ? rawProfile : 'balanced';
+  const sessionStartEnabled = options.sessionStartEnabled !== undefined
+    ? !!options.sessionStartEnabled
+    : (existingConfig.sessionStartEnabled !== undefined ? !!existingConfig.sessionStartEnabled : true);
+  const autoRecall = options.autoRecall !== undefined
+    ? !!options.autoRecall
+    : (existingConfig.autoRecall !== undefined ? !!existingConfig.autoRecall : true);
+  const autoCheckpoint = options.autoCheckpoint !== undefined
+    ? !!options.autoCheckpoint
+    : (existingConfig.autoCheckpoint !== undefined ? !!existingConfig.autoCheckpoint : true);
 
   const bridgeConfig = {
     ...existingConfig,
@@ -249,6 +260,10 @@ function resolveBridgeState(targetVaultPath, options = {}) {
     personality,
     personalityConfigured,
     manualRule,
+    tokenProfile,
+    sessionStartEnabled,
+    autoRecall,
+    autoCheckpoint,
     lastUpdated: new Date().toISOString(),
   };
 
@@ -269,6 +284,10 @@ function resolveBridgeState(targetVaultPath, options = {}) {
     personality,
     personalityConfigured,
     manualRule,
+    tokenProfile,
+    sessionStartEnabled,
+    autoRecall,
+    autoCheckpoint,
   };
 }
 
@@ -283,13 +302,14 @@ function buildCompactBrainRule({
   isEn,
   normalizedScriptPath,
   coreMemorySnippet,
+  tokenProfile = 'balanced',
 }) {
   const cleanPersonality = (personality || '').replace(/\s+/g, ' ').trim();
-  const coreBlock = coreMemorySnippet
-    ? (isEn
-        ? ['', '## Core Memory', coreMemorySnippet]
-        : ['', '## Memoria Central (Core Memory)', coreMemorySnippet])
-    : [];
+  const isUltra = tokenProfile === 'ultra';
+  const trimmedCore = coreMemorySnippet
+    ? (isUltra ? coreMemorySnippet.slice(0, 260) : coreMemorySnippet.slice(0, 420))
+    : '';
+  const coreBlock = trimmedCore ? ['', '## Core Memory', trimmedCore] : [];
 
   if (isEn) {
     const statusLine = personalityConfigured
@@ -297,31 +317,43 @@ function buildCompactBrainRule({
       : `- **Identity:** Agent **${aiName}** | User: **${userCallsign}** | Status: pending first-chat calibration. On first turn ask desired agent name, callsign, and style, then run \`node "${normalizedScriptPath}" personality --ai-name "<n>" --user-callsign "<c>" --personality "<p>"\`.`;
 
     const lookupLine = proactiveLookup
-      ? '2. **Auto-injected memory & Obsidian MCP:** `SessionStart` injects project rules/antipatterns/memories and `PreInvocation` auto-recalls matching memories; use `obsidian_peek` for details or `obsidian_triage` / `obsidian_project_context` (with `workspacePath`) on demand.'
-      : '2. **Obsidian MCP on demand:** Query vault only when requested or technical history is needed.';
+      ? '2. Hooks auto-inject context/recall; use `obsidian_peek` or `obsidian_triage` on demand.'
+      : '2. Query Obsidian MCP only on request.';
 
     const saveLine = autoSave
-      ? '3. **Clean persistence (zero spam):** No sessions for trivial edits. Priority: (1) `skill_save`, (2) `obsidian_save_memory`, (3) `obsidian_antipattern(action="add")`, (4) `memory_update` / `obsidian_learn`, (5) `obsidian_session(action="save")` only on major milestones. Confirm: `> *Registrado en Segundo Cerebro de Obsidian: [[Title]]*`.'
-      : '3. **Persistence on demand:** Save notes/skills only when requested or on major blockers.';
+      ? '3. Zero-spam save: `skill_save` > `obsidian_save_memory` > `obsidian_antipattern` > `memory_update`/`obsidian_learn` > `obsidian_session` (major milestones). Confirm: `> *Obsidian: [[Title]]*`.'
+      : '3. Save notes/skills only on request.';
+
+    if (isUltra) {
+      return [
+        '---',
+        'trigger: always_on',
+        'description: Obsidian Brain (Ultra-Lean)',
+        '---',
+        '# Obsidian Brain',
+        statusLine,
+        `- **Vault:** \`${vaultPath}\` (MCP \`antigravity-obsidian\`).`,
+        '- Local `.agents/` first; hooks inject context -> `obsidian_peek`/`obsidian_triage` on demand; save fixes via `skill_save`/`obsidian_save_memory`/`obsidian_antipattern`; read `antigravity-obsidian` SKILL only for `/obsidian`, `obsidian_tool`, or `obsidian_workspace_scope`.',
+        '',
+      ].join('\n');
+    }
 
     return [
       '---',
       'trigger: always_on',
-      'description: Compact Hermes Core & Obsidian Second Brain — Obsidian for Antigravity',
+      'description: Obsidian Brain (Token-Lean)',
       '---',
-      '',
-      '# Hermes Core & Obsidian Vault (Compact)',
-      '',
+      '# Obsidian Brain',
       statusLine,
-      `- **Style:** ${cleanPersonality} **ZERO EMOJIS** in replies, notes, code, and commits. No fluff or apologies.`,
-      `- **Vault:** \`${vaultPath}\` (MCP \`antigravity-obsidian\` active).`,
+      `- **Style:** ${cleanPersonality} ZERO EMOJIS.`,
+      `- **Vault:** \`${vaultPath}\` (MCP \`antigravity-obsidian\`).`,
       ...coreBlock,
       '',
-      '## Operational Protocol',
-      '1. **Local context first:** Identify active folder/subproject and apply workspace `.agents/rules/` and `.agents/skills/` before editing or running commands.',
+      '## Protocol',
+      '1. Apply local `.agents/rules/` & `.agents/skills/` first.',
       lookupLine,
       saveLine,
-      '4. **`/obsidian` commands, tools & scoping:** Read skill `antigravity-obsidian` (`SKILL.md`) only for `/obsidian`, dynamic tools (`obsidian_tool`), or per-folder skill/MCP/hook scoping (`obsidian_workspace_scope`). Do not invent external tools.',
+      '4. Read `antigravity-obsidian` SKILL only for `/obsidian`, `obsidian_tool`, or `obsidian_workspace_scope`.',
       '',
     ].join('\n');
   }
@@ -331,31 +363,43 @@ function buildCompactBrainRule({
     : `- **Identidad:** Agente **${aiName}** | Trato: **${userCallsign}** | Estado: pendiente calibracion inicial. En primer turno pregunta nombre, trato y estilo, y guarda con \`node "${normalizedScriptPath}" personality --ai-name "<n>" --user-callsign "<c>" --personality "<p>"\`.`;
 
   const lookupLine = proactiveLookup
-    ? '2. **Memoria automatica y Obsidian MCP:** `SessionStart` inyecta reglas/antipatrones/memorias del proyecto y `PreInvocation` recuerda memorias relevantes al prompt; usa `obsidian_peek` para ampliar o `obsidian_triage` / `obsidian_project_context` (con `workspacePath`) bajo demanda.'
-    : '2. **Obsidian MCP bajo demanda:** Consultar boveda solo cuando el usuario lo pida o falte contexto tecnico.';
+    ? '2. Hooks inyectan contexto/recall; usar `obsidian_peek` o `obsidian_triage` bajo demanda.'
+    : '2. Consultar Obsidian MCP solo bajo peticion.';
 
   const saveLine = autoSave
-    ? '3. **Persistencia limpia (cero spam):** No guardar sesiones por cambios triviales. Prioridad: (1) `skill_save`, (2) `obsidian_save_memory`, (3) `obsidian_antipattern(action="add")`, (4) `memory_update` / `obsidian_learn`, (5) `obsidian_session(action="save")` solo en hitos mayores. Tras guardar: `> *Registrado en Segundo Cerebro de Obsidian: [[Titulo]]*`.'
-    : '3. **Persistencia bajo demanda:** Guardar notas o skills solo a peticion explicita o ante bloqueos complejos.';
+    ? '3. Cero spam: `skill_save` > `obsidian_save_memory` > `obsidian_antipattern` > `memory_update`/`obsidian_learn` > `obsidian_session` (hitos mayores). Confirmar: `> *Obsidian: [[Titulo]]*`.'
+    : '3. Guardar notas o skills solo bajo peticion.';
+
+  if (isUltra) {
+    return [
+      '---',
+      'trigger: always_on',
+      'description: Obsidian Brain (Ultra-Lean)',
+      '---',
+      '# Obsidian Brain',
+      statusLine,
+      `- **Vault:** \`${vaultPath}\` (MCP \`antigravity-obsidian\`).`,
+      '- Aplica `.agents/` primero; hooks inyectan contexto -> `obsidian_peek`/`obsidian_triage` bajo demanda; guarda fixes via `skill_save`/`obsidian_save_memory`/`obsidian_antipattern`; lee SKILL `antigravity-obsidian` solo para `/obsidian`, `obsidian_tool` o `obsidian_workspace_scope`.',
+      '',
+    ].join('\n');
+  }
 
   return [
     '---',
     'trigger: always_on',
-    'description: Hermes Core y Segundo Cerebro compacto — Obsidian for Antigravity',
+    'description: Obsidian Brain (Token-Lean)',
     '---',
-    '',
-    '# Hermes Core & Obsidian Vault (Compact)',
-    '',
+    '# Obsidian Brain',
     statusLine,
-    `- **Estilo:** ${cleanPersonality} **CERO EMOJIS** en respuestas, notas, codigo y commits. Sin relleno ni disculpas.`,
-    `- **Vault:** \`${vaultPath}\` (MCP \`antigravity-obsidian\` activo).`,
+    `- **Estilo:** ${cleanPersonality} CERO EMOJIS.`,
+    `- **Vault:** \`${vaultPath}\` (MCP \`antigravity-obsidian\`).`,
     ...coreBlock,
     '',
-    '## Protocolo Operativo',
-    '1. **Contexto local primero:** Identificar carpeta/subproyecto y aplicar `.agents/rules/` y `.agents/skills/` del workspace antes de editar o ejecutar.',
+    '## Protocolo',
+    '1. Aplicar `.agents/rules/` y `.agents/skills/` locales primero.',
     lookupLine,
     saveLine,
-    '4. **Comandos `/obsidian`, tools y scoping:** Leer skill `antigravity-obsidian` (`SKILL.md`) solo para `/obsidian`, tools (`obsidian_tool`) o asignar skills/MCPs/hooks por carpeta (`obsidian_workspace_scope`). No inventar tools externas.',
+    '4. Leer SKILL `antigravity-obsidian` solo para `/obsidian`, `obsidian_tool` o `obsidian_workspace_scope`.',
     '',
   ].join('\n');
 }
@@ -414,6 +458,7 @@ function refreshBrainRule(targetVaultPath, options = {}) {
       isEn,
       normalizedScriptPath,
       coreMemorySnippet,
+      tokenProfile: state.tokenProfile,
     });
 
     if (existingRule !== ruleContent) {
@@ -568,7 +613,7 @@ function installSkillAndRules(targetVaultPath, options = {}) {
     }
   }
 
-  const helperFiles = ['skill-installer.js', 'sync-engine.js', 'vault-detector.js', 'mcp-server.js', 'tools-engine.js', 'session-start-hook.js', 'intent-trigger-hook.js', 'skill-gate-hook.js', 'stop-checkpoint-hook.js', 'project-context-fast.js', 'workspace-router.js', 'plugin-installer.js'];
+  const helperFiles = ['version.js', 'ki-bridge.js', 'vault-hygiene.js', 'mcp-app-ui.js', 'skill-installer.js', 'sync-engine.js', 'vault-detector.js', 'mcp-server.js', 'tools-engine.js', 'session-start-hook.js', 'intent-trigger-hook.js', 'skill-gate-hook.js', 'stop-checkpoint-hook.js', 'project-context-fast.js', 'workspace-router.js', 'plugin-installer.js'];
   for (const hf of helperFiles) {
     const srcPath = path.join(__dirname, hf);
     const destPath = path.join(scriptsDir, hf);

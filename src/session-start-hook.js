@@ -80,7 +80,8 @@ async function main() {
       }
     } catch (e) {}
 
-    const skipObsidianCtx = !!(route && route.matched && route.obsidianContext === false);
+    const settings = fastCtx.loadBridgeSettingsFast();
+    const skipObsidianCtx = !settings.sessionStartEnabled || !!(route && route.matched && route.obsidianContext === false);
     const routeLines = [];
     if (route && route.matched) {
       if (requiredFiles.length > 0) {
@@ -99,7 +100,7 @@ async function main() {
 
     const vaultPath = skipObsidianCtx ? null : fastCtx.resolveVaultFast();
     const routeBlock = routeLines.join('\n');
-    const maxTotalChars = 1400;
+    const maxTotalChars = routeBlock ? Math.max(settings.sessionStartMaxChars, 1100) : settings.sessionStartMaxChars;
     // Reserve full space for routeBlock so mandatory skills & hookHint are never clipped
     const snapBudget = routeBlock ? Math.max(420, maxTotalChars - routeBlock.length - 2) : maxTotalChars;
 
@@ -108,6 +109,7 @@ async function main() {
       const snapshot = fastCtx.getProjectContextSnapshotFast(vaultPath, {
         workspacePath,
         maxChars: snapBudget,
+        memoriesLimit: settings.memoriesLimit,
       });
       if (snapshot && snapshot.text && snapshot.hasProjectData) {
         snapshotText = snapshot.text;
