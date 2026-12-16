@@ -12,9 +12,9 @@
  */
 
 const fs = require('fs');
-const workspaceRouter = require('./workspace-router');
 
 const READ_TOOL_NAME_RE = /^(?:read_file|view_file|read_slices|mcp_agy-fast_fast_read_slices|skill_get|call_mcp_tool)$/i;
+const MCP_EDIT_TOOL_RE = /^(?:apply_edits|fast_apply_edits|edit_file|write_file)$/i;
 
 function emit(obj) {
   process.stdout.write(JSON.stringify(obj) + '\n');
@@ -108,6 +108,15 @@ function matchToolCallAgainstSkills(toolCall, requiredSkills, readSet) {
     if (tName !== 'skill_get' && tName !== 'read_slices' && tName !== 'fast_read_slices') return;
   }
 
+  // Guard against tiny 1-5 line partial peeks masquerading as full skill read
+  if (name.toLowerCase() === 'read_file' || name.toLowerCase() === 'view_file') {
+    const startRaw = Number(unquoteJsonString(String(toolCall.args && (toolCall.args.StartLine ?? toolCall.args.startLine ?? ''))));
+    const endRaw = Number(unquoteJsonString(String(toolCall.args && (toolCall.args.EndLine ?? toolCall.args.endLine ?? ''))));
+    if (Number.isFinite(startRaw) && Number.isFinite(endRaw) && endRaw > 0 && (endRaw - startRaw) < 5) {
+      return;
+    }
+  }
+
   const rawStrings = collectStringsFromArgs(toolCall.args || {});
   if (rawStrings.length === 0) return;
 
@@ -133,11 +142,27 @@ function matchToolCallAgainstSkills(toolCall, requiredSkills, readSet) {
   }
 }
 
-function collectReadSkillsFromTranscript(transcriptPath, requiredSkills) {
+function collectReadSkillsFromTranscript(transcriptPath, requiredSkills, startOffset = 0) {
   const readSet = new Set();
-  if (!transcriptPath || !fs.existsSync(transcriptPath)) return readSet;
+  let nextOffset = startOffset;
+  if (!transcriptPath || !fs.existsSync(transcriptPath)) return { readSet, nextOffset };
   try {
-    const raw = fs.readFileSync(transcriptPath, 'utf8');
+    const stat = fs.statSync(transcriptPath);
+    const offset = (startOffset > 0 && startOffset <= stat.size) ? startOffset : 0;
+    if (offset >= stat.size) return { readSet, nextOffset: stat.size };
+
+    const fd = fs.openSync(transcriptPath, 'r');
+    let raw = '';
+    try {
+      const len = stat.size - offset;
+      const buf = Buffer.allocUnsafe(len);
+      const bytesRead = fs.readSync(fd, buf, 0, len, offset);
+      raw = buf.toString('utf8', 0, bytesRead);
+      nextOffset = offset + bytesRead;
+    } finally {
+      fs.closeSync(fd);
+    }
+
     const lines = raw.split(/\r?\n/);
 
     for (const line of lines) {
@@ -168,7 +193,13 @@ function collectReadSkillsFromTranscript(transcriptPath, requiredSkills) {
       }
     }
   } catch (e) {}
-  return readSet;
+  return { readSet, nextOffset };
+}
+
+function isCallMcpEditTool(toolCall) {
+  if (!toolCall || String(toolCall.name || '').toLowerCase() !== 'call_mcp_tool') return true;
+  const tName = unquoteJsonString(String((toolCall.args && (toolCall.args.ToolName || toolCall.args.toolName)) || '')).toLowerCase();
+  return MCP_EDIT_TOOL_RE.test(tName);
 }
 
 async function main() {
@@ -177,6 +208,12 @@ async function main() {
     if (!raw || !raw.trim()) { emit({ decision: 'allow' }); return; }
     const payload = JSON.parse(raw.trim());
 
+    // When matched via call_mcp_tool, ignore non-edit MCP tools immediately (<1ms)
+    if (!isCallMcpEditTool(payload.toolCall)) {
+      emit({ decision: 'allow' });
+      return;
+    }
+
     const wsCandidates = Array.isArray(payload.workspacePaths) ? payload.workspacePaths : [];
     const workspacePath = (wsCandidates[0] && typeof wsCandidates[0] === 'string')
       ? wsCandidates[0]
@@ -184,35 +221,54 @@ async function main() {
 
     if (!workspacePath) { emit({ decision: 'allow' }); return; }
 
-    const route = workspaceRouter.resolveWorkspaceRoute(workspacePath);
-    if (!route || !route.matched || !route.enforceSkillRead) {
-      emit({ decision: 'allow' });
-      return;
-    }
-
     // Never block edits that manage .agents/ itself
     if (isEditingAgentsConfig(payload.toolCall)) {
       emit({ decision: 'allow' });
       return;
     }
 
-    const required = workspaceRouter.resolveRequiredSkillFiles(workspacePath, route)
-      .filter((s) => !!s.path);
+    const workspaceRouter = require('./workspace-router');
+    const convId = payload.conversationId || 'default';
+    const state = workspaceRouter.loadHookState(convId);
+
+    const route = workspaceRouter.resolveWorkspaceRoute(workspacePath);
+    const requiredMap = new Map();
+    if (route && route.matched && route.enforceSkillRead) {
+      for (const s of workspaceRouter.resolveRequiredSkillFiles(workspacePath, route)) {
+        if (s && s.path) requiredMap.set(s.name, s);
+      }
+    }
+    if (Array.isArray(state.pendingSkills)) {
+      for (const s of state.pendingSkills) {
+        if (s && s.name && s.path && !requiredMap.has(s.name)) {
+          requiredMap.set(s.name, s);
+        }
+      }
+    }
+
+    const required = [...requiredMap.values()];
     if (required.length === 0) {
       emit({ decision: 'allow' });
       return;
     }
 
-    const convId = payload.conversationId || 'default';
-    const state = workspaceRouter.loadHookState(convId);
     const readSet = new Set(state.readSkills || []);
     const beforeSize = readSet.size;
+    const prevOffset = (state.transcriptPath === payload.transcriptPath && typeof state.transcriptByteOffset === 'number')
+      ? state.transcriptByteOffset
+      : 0;
 
-    const fromTranscript = collectReadSkillsFromTranscript(payload.transcriptPath, required);
-    for (const name of fromTranscript) readSet.add(name);
+    const scanned = collectReadSkillsFromTranscript(payload.transcriptPath, required, prevOffset);
+    for (const name of scanned.readSet) readSet.add(name);
 
-    if (readSet.size > beforeSize) {
+    const offsetChanged = scanned.nextOffset !== prevOffset || state.transcriptPath !== payload.transcriptPath;
+    if (readSet.size > beforeSize || offsetChanged) {
       state.readSkills = [...readSet];
+      state.transcriptPath = payload.transcriptPath || '';
+      state.transcriptByteOffset = scanned.nextOffset;
+      if (Array.isArray(state.pendingSkills) && state.pendingSkills.length > 0) {
+        state.pendingSkills = state.pendingSkills.filter((s) => s && !readSet.has(s.name));
+      }
       workspaceRouter.saveHookState(convId, state);
     }
 

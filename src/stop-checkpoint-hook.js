@@ -12,12 +12,24 @@
 
 const fs = require('fs');
 const path = require('path');
-const workspaceRouter = require('./workspace-router');
-const fastCtx = require('./project-context-fast');
 
 const EDIT_TOOL_RE = /^(?:edit_file|write_file|replace_file_content|multi_replace_file_content|mcp_agy-fast_fast_apply_edits)$/i;
 const MIN_CHECKPOINT_INTERVAL_MS = 10 * 60 * 1000;
 const VAGUE_PROMPT_RE = /^(?:vale|ok|si|hazlo|arregla(?:lo)?|mejora(?:lo)?|sigue|dale|aplica(?:lo)?|continua|perfecto|genial|listo|adelante|go|yes|do it|fix it|continue|proceed|y eso|arreglalo y mejoralo|hazlo ahora|porfa|gracias)[\s.,!?¡¿]*$/i;
+const FILLER_REPLY_RE = /^(?:listo|hecho|perfecto|claro|ok|vale|genial|entendido|done|sure|all set|cambios aplicados|actualizado)[.,!:\s]*$/i;
+
+function readGitBranchFast(wsRoot) {
+  if (!wsRoot) return '';
+  try {
+    const headPath = path.join(wsRoot, '.git', 'HEAD');
+    if (!fs.existsSync(headPath)) return '';
+    const raw = fs.readFileSync(headPath, 'utf8').trim();
+    const m = raw.match(/^ref:\s*refs\/heads\/(.+)$/);
+    return m ? m[1].trim() : '';
+  } catch (e) {
+    return '';
+  }
+}
 
 function emit(obj) {
   process.stdout.write(JSON.stringify(obj) + '\n');
@@ -100,19 +112,21 @@ function extractEditedFilesFromCall(tc, filesSet, wsRoot, vaultPath) {
   }
 }
 
-function extractAgentSummaryFromEntry(ent) {
+function extractAgentSummaryFromEntry(ent, trimFn) {
   const raw = typeof ent.content === 'string'
     ? ent.content
     : (typeof ent.response === 'string' ? ent.response : '');
   if (!raw || raw.trim().length < 12) return '';
   const lines = raw.split(/\r?\n/)
-    .map((l) => l.replace(/^[-*•#>\d.)\s]+/, '').replace(/\[([^\]]+)\]\([^)]+\)/g, '$1').replace(/[`*]/g, '').trim())
-    .filter((l) => l.length >= 14 && !/^\{/.test(l));
+    .map((l) => l.trim())
+    .filter((l) => l && !l.startsWith('```') && !l.startsWith('|') && !/^#{1,4}\s/.test(l))
+    .map((l) => l.replace(/^[-*•>\d.)\s]+/, '').replace(/\[([^\]]+)\]\([^)]+\)/g, '$1').replace(/[`*]/g, '').trim())
+    .filter((l) => l.length >= 16 && !/^\{/.test(l) && !FILLER_REPLY_RE.test(l));
   if (lines.length === 0) return '';
-  return fastCtx.trimWordBoundary(lines[0], 105);
+  return trimFn(lines[0], 105);
 }
 
-function analyzeLatestTurn(transcriptPath, lastStepIdx, wsRoot, vaultPath) {
+function analyzeLatestTurn(transcriptPath, lastStepIdx, wsRoot, vaultPath, trimFn) {
   const result = { editedFiles: [], manualSessionSaved: false, maxStepIdx: lastStepIdx || 0, agentSummary: '' };
   if (!transcriptPath || !fs.existsSync(transcriptPath)) return result;
 
@@ -159,7 +173,7 @@ function analyzeLatestTurn(transcriptPath, lastStepIdx, wsRoot, vaultPath) {
       }
 
       if (ent.type === 'PLANNER_RESPONSE' && (!ent.tool_calls || ent.tool_calls.length === 0)) {
-        const candidate = extractAgentSummaryFromEntry(ent);
+        const candidate = extractAgentSummaryFromEntry(ent, trimFn);
         if (candidate) result.agentSummary = candidate;
       }
     }
@@ -169,7 +183,7 @@ function analyzeLatestTurn(transcriptPath, lastStepIdx, wsRoot, vaultPath) {
   return result;
 }
 
-function appendAutoCheckpoint(vaultPath, projectName, summary, editedFiles) {
+function appendAutoCheckpoint(vaultPath, projectName, summary, editedFiles, trimFn) {
   const sesDir = path.join(vaultPath, '03_Sesiones');
   if (!fs.existsSync(sesDir)) fs.mkdirSync(sesDir, { recursive: true });
 
@@ -179,7 +193,7 @@ function appendAutoCheckpoint(vaultPath, projectName, summary, editedFiles) {
   const safeProj = String(projectName || 'General').replace(/[\\/:*?"<>|]/g, '-').trim();
   const filePath = path.join(sesDir, `${dateStr} - ${safeProj}.md`);
 
-  const cleanSum = fastCtx.trimWordBoundary(
+  const cleanSum = trimFn(
     String(summary || 'Cambios en workspace').replace(/[\r\n]+/g, ' ').replace(/["`]/g, "'"),
     105
   );
@@ -269,6 +283,10 @@ async function main() {
       : (typeof payload.cwd === 'string' ? payload.cwd : '');
     if (!workspacePath) { emit({}); return; }
 
+    // Lazy-load heavy modules only on eligible completed turns
+    const workspaceRouter = require('./workspace-router');
+    const fastCtx = require('./project-context-fast');
+
     let route = null;
     try {
       route = workspaceRouter.resolveWorkspaceRoute(workspacePath);
@@ -295,7 +313,7 @@ async function main() {
 
     const convId = payload.conversationId || 'default';
     const state = workspaceRouter.loadHookState(convId);
-    const turn = analyzeLatestTurn(payload.transcriptPath, state.lastCheckpointStepIdx || 0, projInfo.wsRoot, vaultPath);
+    const turn = analyzeLatestTurn(payload.transcriptPath, state.lastCheckpointStepIdx || 0, projInfo.wsRoot, vaultPath, fastCtx.trimWordBoundary);
 
     // Zero-spam gate: only record if workspace files were edited and no manual session save occurred
     if (turn.manualSessionSaved || turn.editedFiles.length === 0) {
@@ -312,15 +330,18 @@ async function main() {
     }
 
     const projectName = projInfo.projectName;
+    const branch = readGitBranchFast(projInfo.wsRoot);
+    const branchPrefix = branch && branch !== 'main' && branch !== 'master' ? `[${branch}] ` : '';
     const userPrompt = typeof payload.lastUserInput === 'string' ? payload.lastUserInput.replace(/\s+/g, ' ').trim() : '';
     const isVague = !userPrompt || userPrompt.length < 14 || VAGUE_PROMPT_RE.test(userPrompt);
-    const summary = turn.agentSummary && (isVague || userPrompt.length > 90)
+    const rawSummary = turn.agentSummary && (isVague || userPrompt.length > 90)
       ? turn.agentSummary
       : (!isVague
           ? fastCtx.trimWordBoundary(userPrompt, 95)
           : `Edicion en ${turn.editedFiles.slice(0, 4).join(', ')}`);
+    const summary = branchPrefix + rawSummary;
 
-    appendAutoCheckpoint(vaultPath, projectName, summary, turn.editedFiles);
+    appendAutoCheckpoint(vaultPath, projectName, summary, turn.editedFiles, fastCtx.trimWordBoundary);
 
     state.lastCheckpointStepIdx = turn.maxStepIdx;
     state.lastCheckpointAt = nowMs;

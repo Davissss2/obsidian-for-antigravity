@@ -5,6 +5,24 @@ All notable changes to the **Obsidian for Antigravity** extension will be docume
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.14.1] - 2026-12-16
+
+### Improved
+- **Prompt-Cache-Safe Static `rules/AGENTS.md` (`src/skill-installer.js`, `src/session-start-hook.js`, `src/project-context-fast.js`)**:
+  - Removed mutable Core Memory and interruptive first-turn onboarding nags from always-on `rules/AGENTS.md` so updating `MEMORY.md` never invalidates the system-prompt prefix cache mid-session and active tasks are never hijacked.
+  - Subordinated base style directives to active user/workspace rules and added a clear 1-line save decision map (`fix/ADR -> obsidian_save_memory | prohibition -> obsidian_antipattern | playbook -> skill_save | habit -> obsidian_learn | milestone -> obsidian_session`).
+  - Moved compact Core Memory injection into `SessionStart` (once per chat) and reprioritized non-derivable context (antipatterns, unsynced rules, last session, memories, core memory) ahead of deducible `Stack:`.
+- **Zero-Duplicate Rules & Smarter Context Deduplication (`src/sync-engine.js`, `src/project-context-fast.js`, `src/workspace-router.js`)**:
+  - `SessionStart` now reads materialized `.agents/rules/project-rules.md` / `workflow-rules.md` and omits already-loaded rules/antipatterns while still surfacing unsynced Obsidian-only rules.
+  - Added normalized deduplication across `recordUserLearning()`, `addProjectAntipattern()`, `syncProjectRulesToWorkspace()` (also stripping noisy `[YYYY-MM-DD]` prefixes and avoiding mtime churn via `writeFileIfChanged`), and `materializeWorkspaceRules()`, plus direct `USER.md` 1,500-char quota enforcement in `recordUserLearning()`.
+  - Added `trigger: always_on` YAML frontmatter to materialized `.agents/rules/workflow-rules.md` so Antigravity and workspace subagents load workflow rules deterministically.
+- **Faster Hooks & Deterministic Skill Gate (`src/intent-trigger-hook.js`, `src/skill-gate-hook.js`, `src/stop-checkpoint-hook.js`, `src/plugin-installer.js`)**:
+  - Lazy-loaded `workspace-router.js` and `project-context-fast.js` after fast early-exits (`invocationNum > 0`, non-edit `call_mcp_tool`, non-`NO_TOOL_CALL`), cutting cold-start overhead on every tool-loop turn.
+  - Upgraded `skill-gate-hook.js` with incremental `transcript.jsonl` byte-offset scanning, partial 1-5 line `read_file` peek rejection, `call_mcp_tool` edit gating (`apply_edits`), and enforcement of intent triggers configured with `enforceBeforeEdit: true`.
+- **Higher-Precision Recall & Cleaner Auto-Checkpoints (`src/project-context-fast.js`, `src/stop-checkpoint-hook.js`, `src/sync-engine.js`)**:
+  - Expanded ES/EN stopwords, tightened single-term recall threshold to eliminate false positives on casual meta prompts, fixed 1-hop graph neighbor project alias matching (`matchesAnyAlias`), added `takeaway` frontmatter support, and penalized memories whose workspace file references no longer exist.
+  - Improved `Stop` auto-checkpoints with fast `.git/HEAD` non-default branch tagging and filtered filler/markdown-header reply lines.
+
 ## [1.14.0] - 2026-12-15
 
 ### Added

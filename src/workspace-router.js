@@ -47,7 +47,10 @@ function loadHookState(conversationId) {
       lastPromptHash: parsed.lastPromptHash || '',
       firedTriggers: Array.isArray(parsed.firedTriggers) ? parsed.firedTriggers : [],
       readSkills: Array.isArray(parsed.readSkills) ? parsed.readSkills : [],
+      pendingSkills: Array.isArray(parsed.pendingSkills) ? parsed.pendingSkills : [],
       recalledMemories: Array.isArray(parsed.recalledMemories) ? parsed.recalledMemories : [],
+      transcriptPath: typeof parsed.transcriptPath === 'string' ? parsed.transcriptPath : '',
+      transcriptByteOffset: typeof parsed.transcriptByteOffset === 'number' ? parsed.transcriptByteOffset : 0,
       lastCheckpointStepIdx: typeof parsed.lastCheckpointStepIdx === 'number' ? parsed.lastCheckpointStepIdx : 0,
       lastCheckpointAt: typeof parsed.lastCheckpointAt === 'number' ? parsed.lastCheckpointAt : 0,
       lastCheckpointFilesHash: parsed.lastCheckpointFilesHash || '',
@@ -57,7 +60,10 @@ function loadHookState(conversationId) {
     lastPromptHash: '',
     firedTriggers: [],
     readSkills: [],
+    pendingSkills: [],
     recalledMemories: [],
+    transcriptPath: '',
+    transcriptByteOffset: 0,
     lastCheckpointStepIdx: 0,
     lastCheckpointAt: 0,
     lastCheckpointFilesHash: '',
@@ -104,7 +110,12 @@ function saveHookState(conversationId, state) {
       lastPromptHash: state.lastPromptHash || '',
       firedTriggers: dedupeStrings(state.firedTriggers || []),
       readSkills: dedupeStrings(state.readSkills || []),
+      pendingSkills: Array.isArray(state.pendingSkills)
+        ? state.pendingSkills.filter((s) => s && typeof s.name === 'string' && typeof s.path === 'string').slice(0, 12)
+        : [],
       recalledMemories: dedupeStrings(state.recalledMemories || []),
+      transcriptPath: typeof state.transcriptPath === 'string' ? state.transcriptPath : '',
+      transcriptByteOffset: typeof state.transcriptByteOffset === 'number' ? state.transcriptByteOffset : 0,
       lastCheckpointStepIdx: typeof state.lastCheckpointStepIdx === 'number' ? state.lastCheckpointStepIdx : 0,
       lastCheckpointAt: typeof state.lastCheckpointAt === 'number' ? state.lastCheckpointAt : 0,
       lastCheckpointFilesHash: state.lastCheckpointFilesHash || '',
@@ -370,6 +381,15 @@ function materializeWorkspaceRules(workspacePath, projectRules) {
     lines = projectRules.split(/\r?\n/).map((r) => r.trim()).filter(Boolean);
   }
 
+  // Normalize & deduplicate rules so workflow-rules.md never bloats
+  const seen = new Set();
+  lines = lines.filter((l) => {
+    const k = l.replace(/^[-*]\s+/, '').replace(/\s+/g, ' ').trim().toLowerCase();
+    if (!k || seen.has(k)) return false;
+    seen.add(k);
+    return true;
+  });
+
   if (lines.length === 0) {
     if (fs.existsSync(filePath)) {
       try { fs.unlinkSync(filePath); } catch (e) {}
@@ -380,12 +400,19 @@ function materializeWorkspaceRules(workspacePath, projectRules) {
 
   if (!fs.existsSync(rulesDir)) fs.mkdirSync(rulesDir, { recursive: true });
   const body = [
+    '---',
+    'trigger: always_on',
+    'description: Project Workflow Rules',
+    '---',
+    '',
     '# Project Workflow Rules',
     '',
     ...lines.map((l) => (l.startsWith('-') || l.startsWith('#') ? l : `- ${l}`)),
     '',
   ].join('\n');
-  fs.writeFileSync(filePath, body, 'utf8');
+  if (!fs.existsSync(filePath) || fs.readFileSync(filePath, 'utf8') !== body) {
+    fs.writeFileSync(filePath, body, 'utf8');
+  }
   return { path: filePath, status: 'written', ruleCount: lines.length };
 }
 
@@ -450,6 +477,7 @@ function setIntentTrigger(params = {}) {
     ruleHint: typeof params.ruleHint === 'string' ? params.ruleHint.trim().slice(0, 180) : '',
     match, // empty => global across all workspaces
     repeatPerTurn: !!params.repeatPerTurn,
+    enforceBeforeEdit: !!params.enforceBeforeEdit,
   };
 
   const cfg = loadRoutesConfig();
@@ -519,6 +547,7 @@ function matchIntentTriggers(promptText, workspacePath = null, config = null) {
         skills: skillEntries,
         ruleHint: trig.ruleHint || '',
         repeatPerTurn: !!trig.repeatPerTurn,
+        enforceBeforeEdit: !!trig.enforceBeforeEdit,
       });
     }
   }

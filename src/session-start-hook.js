@@ -10,7 +10,6 @@
  */
 
 const path = require('path');
-const fastCtx = require('./project-context-fast');
 
 function emit(obj) {
   process.stdout.write(JSON.stringify(obj) + '\n');
@@ -67,6 +66,8 @@ async function main() {
       return;
     }
 
+    const fastCtx = require('./project-context-fast');
+
     // Fast workspace routing check (<1ms): mandatory skills, readAllSkills, hook hints, and opt-out
     let route = null;
     let requiredFiles = [];
@@ -110,6 +111,7 @@ async function main() {
         workspacePath,
         maxChars: snapBudget,
         memoriesLimit: settings.memoriesLimit,
+        includeCoreMemory: settings.tokenProfile !== 'ultra',
       });
       if (snapshot && snapshot.text && snapshot.hasProjectData) {
         snapshotText = snapshot.text;

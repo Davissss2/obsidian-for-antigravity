@@ -24,6 +24,13 @@ const STOPWORDS = new Set([
   'where', 'what', 'which', 'who', 'how', 'why', 'fix', 'please', 'thanks',
   'make', 'change', 'update', 'check', 'show', 'help', 'need', 'want', 'file',
   'code', 'work', 'working', 'using', 'used', 'module', 'modulo', 'cosa', 'cosas',
+  'mejorar', 'mejora', 'mejorarias', 'app', 'aplicacion', 'contexto', 'problema',
+  'problemas', 'instruccion', 'instrucciones', 'consuma', 'consumo', 'dato', 'datos',
+  'sistema', 'proyecto', 'archivo', 'archivos', 'codigo', 'funcion', 'error', 'errores',
+  'usar', 'usa', 'tener', 'tenga', 'demas', 'manera', 'correcta', 'bueno', 'buena',
+  'poco', 'mucho', 'improve', 'better', 'issue', 'issues', 'context', 'problem',
+  'problems', 'instruction', 'instructions', 'project', 'system', 'data', 'good',
+  'nice', 'thing', 'things', 'confunda', 'siga', 'correcto', 'hacerlo', 'pueda',
 ]);
 
 function sanitizeFilename(name) {
@@ -409,6 +416,8 @@ function parseMemoryFileFast(fp, fileName) {
     }
     const projM = txt.match(/^project:\s*["']?([^"'\r\n]+)["']?/m) || txt.match(/###\s*Proyecto:\s*\[\[([^\]]+)\]\]/i);
     const project = projM ? projM[1].trim() : '';
+    const takeM = txt.match(/^takeaway:\s*["']?([^"'\r\n]+)["']?/m);
+    const takeaway = takeM ? takeM[1].trim().slice(0, 160) : undefined;
     const bodyClean = txt
       .replace(/^---[\s\S]*?---\r?\n/, '')
       .replace(/---[\s\S]*?\*Conexiones.*\*[\s\S]*$/, '')
@@ -426,13 +435,26 @@ function parseMemoryFileFast(fp, fileName) {
       linkSeen.add(target.toLowerCase());
       links.push(target);
     }
+    const referencedPaths = [];
+    const refSeen = new Set();
+    const refRe = /`([a-zA-Z0-9._-]+(?:\/[a-zA-Z0-9._-]+)+\.[a-zA-Z0-9]{1,8})`/g;
+    let rm;
+    while ((rm = refRe.exec(txt)) !== null) {
+      const cand = rm[1].trim();
+      if (!cand || cand.startsWith('http') || cand.includes('..') || cand.startsWith('00_') || refSeen.has(cand)) continue;
+      refSeen.add(cand);
+      referencedPaths.push(cand);
+      if (referencedPaths.length >= 8) break;
+    }
     return {
       title,
       category,
       project: project || undefined,
+      takeaway,
       summary: summary.slice(0, 180),
       tags,
       links,
+      referencedPaths: referencedPaths.length > 0 ? referencedPaths : undefined,
       bodyExcerpt: bodyClean.slice(0, 1200),
       relPath: `00_Agente/Memorias/${fileName}`,
       updated: stat.mtime.toISOString().split('T')[0],
@@ -644,6 +666,8 @@ function recallMemoriesFast(vaultPath, queryText, options = {}) {
     let matchedTerms = 0;
     let titleOrTagHits = 0;
     let firstMatchedStem = '';
+    let maxMatchedTokLen = 0;
+    let minMatchedDf = Infinity;
 
     for (const qm of queryMatchers) {
       const docFreq = df.get(qm.tok) || 0;
@@ -656,6 +680,8 @@ function recallMemoriesFast(vaultPath, queryText, options = {}) {
 
       matchedTerms++;
       if (!firstMatchedStem) firstMatchedStem = qm.stem;
+      if (qm.tok.length > maxMatchedTokLen) maxMatchedTokLen = qm.tok.length;
+      if (docFreq < minMatchedDf) minMatchedDf = docFreq;
       const idf = Math.log((N + 1) / (docFreq + 0.5)) + 1.0;
       let tfWeight = 0;
       if (inTitle) { tfWeight += 3.0; titleOrTagHits++; }
@@ -667,8 +693,8 @@ function recallMemoriesFast(vaultPath, queryText, options = {}) {
 
     if (matchedTerms === 0) continue;
 
-    // Require strong relevance: >=2 distinct query terms OR 1 rare title/tag hit
-    const strongSingle = matchedTerms === 1 && titleOrTagHits > 0 && score >= 5.2;
+    // Require strong relevance: >=2 distinct query terms OR 1 rare, specific title/tag hit
+    const strongSingle = matchedTerms === 1 && titleOrTagHits > 0 && maxMatchedTokLen >= 5 && minMatchedDf <= 2 && score >= 6.0;
     const strongMulti = matchedTerms >= 2 && score >= 4.5;
     if (!strongSingle && !strongMulti) continue;
 
@@ -682,6 +708,12 @@ function recallMemoriesFast(vaultPath, queryText, options = {}) {
         if (ageDays <= 7) score *= 1.1;
         else if (ageDays > 180) score *= 0.85;
       }
+    }
+    // Penalize stale memories whose referenced workspace files no longer exist
+    const wsCheckRoot = options.wsRoot || (options.workspacePath ? resolveWorkspaceRoot(options.workspacePath) : null);
+    if (wsCheckRoot && isSameProject && Array.isArray(d.m.referencedPaths) && d.m.referencedPaths.length > 0) {
+      const existingCount = d.m.referencedPaths.filter((rel) => fs.existsSync(path.join(wsCheckRoot, rel))).length;
+      if (existingCount === 0) score *= 0.5;
     }
     // Penalize unrelated project memories unless the match is very strong
     if (aliasSet.size > 0 && mProj && !isSameProject && score < 8.5) continue;
@@ -701,6 +733,7 @@ function recallMemoriesFast(vaultPath, queryText, options = {}) {
     scored.push({
       title: d.m.title,
       project: d.m.project || '',
+      takeaway: d.m.takeaway || '',
       summary: (d.m.summary || '').replace(/\s+/g, ' ').trim(),
       snippet,
       relPath: d.m.relPath || '',
@@ -737,11 +770,12 @@ function recallMemoriesFast(vaultPath, queryText, options = {}) {
       const nb = byTitle.get(nk);
       if (!nb || scoredTitles.has(nb.title.toLowerCase())) continue;
       const nbProj = (nb.project || '').toLowerCase().trim();
-      if (aliasSet.size > 0 && nbProj && !aliasSet.has(nbProj)) continue;
+      if (aliasSet.size > 0 && nbProj && !matchesAnyAlias(nbProj, aliasSet, aliasSlugs)) continue;
       scoredTitles.add(nb.title.toLowerCase());
       scored.push({
         title: nb.title,
         project: nb.project || '',
+        takeaway: nb.takeaway || '',
         summary: (nb.summary || '').replace(/\s+/g, ' ').trim(),
         relPath: nb.relPath || '',
         viaGraph: seed.title,
@@ -818,6 +852,59 @@ function findLatestSessionLine(vaultPath, projectName, aliases = []) {
   return null;
 }
 
+function normalizeRuleTextFast(str) {
+  return String(str || '')
+    .trim()
+    .replace(/^(?:[-*]|\d+\.)\s+/, '')
+    .replace(/^`\[\d{4}-\d{2}-\d{2}\]`\s*/, '')
+    .replace(/^\[\d{4}-\d{2}-\d{2}\]\s*/, '')
+    .replace(/\*\*/g, '')
+    .replace(/^PROHIBIDO:\s*/i, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .toLowerCase();
+}
+
+function loadMaterializedWorkspaceRulesSet(wsRoot) {
+  const set = new Set();
+  if (!wsRoot) return set;
+  for (const name of ['project-rules.md', 'workflow-rules.md']) {
+    const fp = path.join(wsRoot, '.agents', 'rules', name);
+    if (!fs.existsSync(fp)) continue;
+    try {
+      const raw = fs.readFileSync(fp, 'utf8');
+      for (const line of raw.split(/\r?\n/)) {
+        const trimmed = line.trim();
+        if (!/^(?:[-*]|\d+\.)\s+/.test(trimmed)) continue;
+        const norm = normalizeRuleTextFast(trimmed);
+        if (norm) set.add(norm);
+      }
+    } catch (e) {}
+  }
+  return set;
+}
+
+function readCompactCoreMemoryFast(vaultPath, maxChars = 220) {
+  if (!vaultPath) return '';
+  const memFile = path.join(vaultPath, '00_Agente', 'MEMORY.md');
+  if (!fs.existsSync(memFile)) return '';
+  try {
+    const raw = fs.readFileSync(memFile, 'utf8').replace(/^---[\s\S]*?---\r?\n?/, '');
+    const items = [];
+    for (const line of raw.split(/\r?\n/)) {
+      const trimmed = line.trim();
+      if (!trimmed || /^#+/.test(trimmed)) continue;
+      if (/^-\s*\*\*(?:Agent Platform|Plataforma|Architecture|Arquitectura|Rule|Regla Operativa):\*\*/i.test(trimmed)) continue;
+      const clean = trimmed.replace(/^[-*]\s+/, '').replace(/\*\*/g, '').replace(/\s+/g, ' ').trim();
+      if (clean) items.push(clean);
+    }
+    if (items.length === 0) return '';
+    return trimWordBoundary(items.join(' | '), maxChars);
+  } catch (e) {
+    return '';
+  }
+}
+
 function getProjectContextSnapshotFast(vaultPath, options = {}) {
   const maxChars = typeof options.maxChars === 'number' && options.maxChars > 0 ? options.maxChars : 1400;
   const resolved = resolveProjectForWorkspace(vaultPath, options);
@@ -826,53 +913,52 @@ function getProjectContextSnapshotFast(vaultPath, options = {}) {
   if (!projectName) return { project: null, aliases: [], hasProjectData: false, text: '' };
 
   const header = `[Obsidian Context: ${projectName}]`;
-  // Priority-ordered optional lines so rules & antipatterns are never dropped or chopped mid-word
+  // Priority-ordered optional lines: non-derivable knowledge (antipatterns, unsynced rules,
+  // last session, memories, core memory) always beats static deducible stack info.
   const prioritized = [];
   let hasProjectData = false;
+  const localRulesSet = options.dedupeWorkspaceRules === false
+    ? new Set()
+    : loadMaterializedWorkspaceRulesSet(wsRoot);
 
-  // 1. Stack (skip placeholder "General / No detectado")
-  if (archFile && fs.existsSync(archFile)) {
-    try {
-      const archTxt = fs.readFileSync(archFile, 'utf8');
-      const stackM = archTxt.match(/\*\*Stack\*\*:\s*([^\r\n]+)/i);
-      if (stackM) {
-        const cleanStack = stackM[1].replace(/[`*]/g, '').trim();
-        if (cleanStack && !/^general\s*\/\s*no detectado$/i.test(cleanStack)) {
-          prioritized.push({ priority: 1, line: `Stack: ${trimWordBoundary(cleanStack, 100)}` });
-          hasProjectData = true;
-        }
-      }
-    } catch (e) {}
-  }
-
-  // 2. Active Antipatterns (highest operational priority)
-  const antipatterns = listProjectAntipatternsFast(vaultPath, projectName).slice(0, 4);
+  // 1. Active Antipatterns not already materialized in .agents/rules/project-rules.md
+  const allAntipatterns = listProjectAntipatternsFast(vaultPath, projectName);
+  const antipatterns = allAntipatterns
+    .filter((a) => !localRulesSet.has(normalizeRuleTextFast(a)))
+    .slice(0, 4);
   if (antipatterns.length > 0) {
     prioritized.push({
-      priority: 2,
+      priority: 1,
       line: `Antipatrones: ${antipatterns.map((a) => trimWordBoundary(a, 105)).join(' | ')}`,
     });
     hasProjectData = true;
+  } else if (allAntipatterns.length > 0) {
+    hasProjectData = true;
   }
 
-  // 3. Project mandatory rules from ARCHITECTURE.md
-  const rules = listProjectRulesFast(vaultPath, projectName).slice(0, 3);
+  // 2. Unsynced project mandatory rules from ARCHITECTURE.md
+  const allRules = listProjectRulesFast(vaultPath, projectName);
+  const rules = allRules
+    .filter((r) => !localRulesSet.has(normalizeRuleTextFast(r)))
+    .slice(0, 3);
   if (rules.length > 0) {
     prioritized.push({
-      priority: 3,
+      priority: 2,
       line: `Reglas: ${rules.map((r) => trimWordBoundary(r, 110)).join(' | ')}`,
     });
     hasProjectData = true;
-  }
-
-  // 4. Last session checkpoint (most recent milestone + edited files)
-  const sesLine = findLatestSessionLine(vaultPath, projectName, aliases);
-  if (sesLine) {
-    prioritized.push({ priority: 4, line: sesLine });
+  } else if (allRules.length > 0) {
     hasProjectData = true;
   }
 
-  // 5. Recent project memories from context-manifest.json
+  // 3. Last session checkpoint (most recent milestone + edited files)
+  const sesLine = findLatestSessionLine(vaultPath, projectName, aliases);
+  if (sesLine) {
+    prioritized.push({ priority: 3, line: sesLine });
+    hasProjectData = true;
+  }
+
+  // 4. Recent project memories from context-manifest.json
   const memLimit = typeof options.memoriesLimit === 'number' ? options.memoriesLimit : 3;
   const mems = listProjectMemoriesFast(vaultPath, projectName, aliases, memLimit);
   if (mems.items.length > 0) {
@@ -881,10 +967,18 @@ function getProjectContextSnapshotFast(vaultPath, options = {}) {
       return `${trimWordBoundary(m.title, 58)}${sum}`;
     });
     prioritized.push({
-      priority: 5,
+      priority: 4,
       line: `Memorias (${mems.total}): ${formatted.join(' | ')}`,
     });
     hasProjectData = true;
+  }
+
+  // 5. Compact Core Memory (injected once per chat via SessionStart to keep AGENTS.md cache-immutable)
+  if (options.includeCoreMemory !== false) {
+    const coreLine = readCompactCoreMemoryFast(vaultPath, 210);
+    if (coreLine) {
+      prioritized.push({ priority: 5, line: `Core: ${coreLine}` });
+    }
   }
 
   // 6. Local & vault project skills
@@ -911,6 +1005,23 @@ function getProjectContextSnapshotFast(vaultPath, options = {}) {
     prioritized.push({ priority: 6, line: `Skills del proyecto: ${[...skillNames].slice(0, 8).join(', ')}` });
     hasProjectData = true;
   }
+
+  // 7. Stack (lowest priority — deducible from workspace manifests, skipped if budget is tight)
+  if (archFile && fs.existsSync(archFile)) {
+    try {
+      const archTxt = fs.readFileSync(archFile, 'utf8');
+      const stackM = archTxt.match(/\*\*Stack\*\*:\s*([^\r\n]+)/i);
+      if (stackM) {
+        const cleanStack = stackM[1].replace(/[`*]/g, '').trim();
+        if (cleanStack && !/^general\s*\/\s*no detectado$/i.test(cleanStack)) {
+          prioritized.push({ priority: 7, line: `Stack: ${trimWordBoundary(cleanStack, 100)}` });
+          hasProjectData = true;
+        }
+      }
+    } catch (e) {}
+  }
+
+  prioritized.sort((a, b) => a.priority - b.priority);
 
   // Fit lines cleanly inside maxChars without cutting mid-word
   const lines = [header];

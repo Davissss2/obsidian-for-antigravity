@@ -103,7 +103,7 @@ fs.writeFileSync(path.join(bundleDir, 'hooks.json'), JSON.stringify({
   'obsidian-skill-gate': {
     PreToolUse: [
       {
-        matcher: 'edit_file|write_file|replace_file_content|multi_replace_file_content|mcp_agy-fast_fast_apply_edits',
+        matcher: 'edit_file|write_file|replace_file_content|multi_replace_file_content|mcp_agy-fast_fast_apply_edits|call_mcp_tool',
         hooks: [
           {
             type: 'command',

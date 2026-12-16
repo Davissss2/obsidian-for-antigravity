@@ -225,6 +225,30 @@ async function main() {
   syncEngine.recordUserLearning(fakeVault, 'Usar siempre consultas parametrizadas', { project: 'my-cool-app', workspacePath: fakeWs });
   const archAfterLearn = fs.readFileSync(path.join(fakeVault, '02_Proyectos', 'my-cool-app', 'ARCHITECTURE.md'), 'utf8');
   assert.ok(archAfterLearn.includes('Usar siempre consultas parametrizadas'), 'recordUserLearning must persist into 02_Proyectos/<proj>/ARCHITECTURE.md');
+  // Verify duplicate rule & antipattern suppression + USER.md direct quota guard
+  const dupLearn = syncEngine.recordUserLearning(fakeVault, 'Usar siempre consultas parametrizadas', { project: 'my-cool-app', workspacePath: fakeWs });
+  assert.strictEqual(dupLearn.duplicate, true, 'recordUserLearning must deduplicate identical project rules');
+  const dupAp = syncEngine.addProjectAntipattern(fakeVault, 'my-cool-app', 'Nunca usar fs sync en hot paths', fakeWs);
+  assert.strictEqual(dupAp.duplicate, true, 'addProjectAntipattern must deduplicate identical antipatterns');
+  const projRulesText = fs.readFileSync(path.join(fakeWs, '.agents', 'rules', 'project-rules.md'), 'utf8');
+  assert.strictEqual((projRulesText.match(/Usar siempre consultas parametrizadas/g) || []).length, 1, 'project-rules.md must never duplicate rules');
+  assert.strictEqual((projRulesText.match(/Nunca usar fs sync/g) || []).length, 1, 'project-rules.md must never duplicate antipatterns');
+  assert.ok(!projRulesText.includes('[202'), 'project-rules.md must strip noisy date prefixes');
+  const quotaBlock = syncEngine.recordUserLearning(fakeVault, 'z'.repeat(1600), { project: 'global' });
+  assert.ok(quotaBlock && quotaBlock.error, 'recordUserLearning must enforce USER.md 1500-char quota directly');
+
+  // Verify AGENTS.md stays cache-immutable when MEMORY.md updates & never nags onboarding when unconfigured
+  const ruleBeforeMem = fs.readFileSync(path.join(pluginRes.pluginDir, 'rules', 'AGENTS.md'), 'utf8');
+  syncEngine.updateBoundedMemory(fakeVault, 'MEMORY.md', 'append', '- Fact: Redis cluster uses port 6380.');
+  const afterMemRefresh = skillInstaller.refreshBrainRule(fakeVault);
+  assert.strictEqual(afterMemRefresh.ruleUpdated, false, 'AGENTS.md must stay immutable when MEMORY.md updates to protect Prompt Cache');
+  assert.strictEqual(fs.readFileSync(path.join(pluginRes.pluginDir, 'rules', 'AGENTS.md'), 'utf8'), ruleBeforeMem);
+  const unconfRule = skillInstaller.buildCompactBrainRule({
+    vaultPath: fakeVault, aiName: 'Pedro', userCallsign: 'Usuario', personality: '', personalityConfigured: false,
+    proactiveLookup: true, autoSave: true, isEn: false, tokenProfile: 'balanced',
+  });
+  assert.ok(!unconfRule.includes('En primer turno pregunta'), 'unconfigured AGENTS.md must not hijack turns with onboarding prompts');
+
   // Also add a numbered antipattern to verify both numbered & bullet antipatterns are extracted
   fs.writeFileSync(
     path.join(fakeVault, '02_Proyectos', 'my-cool-app', 'ARCHITECTURE.md'),
@@ -268,7 +292,7 @@ async function main() {
   const monoStack = syncEngine.detectWorkspaceStack(monoWs);
   assert.ok(monoStack.stack.includes('NestJS') && monoStack.stack.includes('React') && monoStack.stack.includes('SQLite'), `expected monorepo stack detection, got: ${monoStack.stack}`);
 
-  // 3. SessionStart hook (rich memories, rules, numbered antipatterns, and subfolder ancestor match)
+  // 3. SessionStart hook (smart dedupe against .agents/rules/project-rules.md, unsynced Obsidian antipatterns, core memory, and subfolder ancestor match)
   const subWs = path.join(fakeWs, 'apps', 'api');
   fs.mkdirSync(subWs, { recursive: true });
   const hookOut = await runChild(path.join(pluginRes.pluginDir, 'scripts', 'session-start-hook.js'), {
@@ -277,9 +301,11 @@ async function main() {
   assert.strictEqual(hookOut.code, 0);
   const sysMsg = JSON.parse(hookOut.out).injectSteps[0].systemMessage.systemMessage;
   assert.ok(sysMsg.length <= 1400, `SessionStart exceeded 1400 chars: ${sysMsg.length}`);
-  assert.ok(sysMsg.includes('my-cool-app') && sysMsg.includes('Nunca usar fs sync') && sysMsg.includes('hardcodear claves API') && sysMsg.includes('deploy-cool'));
+  assert.ok(sysMsg.includes('my-cool-app') && sysMsg.includes('hardcodear claves API') && sysMsg.includes('deploy-cool'));
+  assert.strictEqual(sysMsg.includes('Nunca usar fs sync'), false, 'SessionStart must skip antipatterns already materialized in .agents/rules/project-rules.md');
+  assert.strictEqual(sysMsg.includes('Usar siempre consultas parametrizadas'), false, 'SessionStart must skip rules already materialized in .agents/rules/project-rules.md');
   assert.ok(sysMsg.includes('SQLite WAL Concurrency Fix'), 'SessionStart must inject recent project memories');
-  assert.ok(sysMsg.includes('Usar siempre consultas parametrizadas'), 'SessionStart must inject project mandatory rules');
+  assert.ok(sysMsg.includes('Core:') && sysMsg.includes('Redis cluster uses port 6380'), 'SessionStart must inject compact Core Memory');
   assert.ok(!sysMsg.includes('unrelated-proj'));
 
   // 3b. Workspace Router: zero-token skill/MCP pool, folder materialization, mandatory hook & opt-out
@@ -328,6 +354,7 @@ async function main() {
   const mountedHooks = JSON.parse(fs.readFileSync(path.join(fakeWs, '.agents', 'hooks.json'), 'utf8'));
   assert.ok(mountedHooks['ci-guard']);
   const workflowRules = fs.readFileSync(path.join(fakeWs, '.agents', 'rules', 'workflow-rules.md'), 'utf8');
+  assert.ok(workflowRules.includes('trigger: always_on'), 'workflow-rules.md must include trigger: always_on frontmatter');
   assert.ok(workflowRules.includes('Usar siempre transacciones SQL'));
 
   // Hook must enforce readAllSkills (both local deploy-cool + pool noisy-erp) + hookHint inside 1400-char budget
@@ -377,6 +404,31 @@ async function main() {
   });
   assert.deepStrictEqual(JSON.parse(gateAgents.out), { decision: 'allow' }, 'skill gate must allow .agents/ edits');
 
+  // Partial 2-line peek must NOT satisfy skill gate, and call_mcp_tool(apply_edits) must be blocked while read MCP tools pass
+  fs.appendFileSync(fakeTranscript, JSON.stringify({
+    step_index: 4,
+    type: 'PLANNER_RESPONSE',
+    tool_calls: [
+      { name: 'read_file', args: { Path: JSON.stringify(path.join(fakeHome, '.gemini', 'skill-pool', 'noisy-erp', 'SKILL.md')), StartLine: 1, EndLine: 3 } },
+    ],
+  }) + '\n', 'utf8');
+  const gatePartialPeek = await runChild(path.join(pluginRes.pluginDir, 'scripts', 'skill-gate-hook.js'), {
+    conversationId: 'ci-gate-1',
+    workspacePaths: [fakeWs],
+    cwd: fakeWs,
+    transcriptPath: fakeTranscript,
+    toolCall: { name: 'call_mcp_tool', args: { ToolName: 'apply_edits', Arguments: '{}' } },
+  });
+  assert.strictEqual(JSON.parse(gatePartialPeek.out).decision, 'deny', 'tiny partial read_file peek must not bypass skill gate and call_mcp_tool(apply_edits) must be gated');
+  const gateMcpReadAllow = await runChild(path.join(pluginRes.pluginDir, 'scripts', 'skill-gate-hook.js'), {
+    conversationId: 'ci-gate-1',
+    workspacePaths: [fakeWs],
+    cwd: fakeWs,
+    transcriptPath: fakeTranscript,
+    toolCall: { name: 'call_mcp_tool', args: { ToolName: 'obsidian_status', Arguments: '{}' } },
+  });
+  assert.deepStrictEqual(JSON.parse(gateMcpReadAllow.out), { decision: 'allow' }, 'non-edit call_mcp_tool must always be allowed');
+
   // After real PLANNER_RESPONSE.tool_calls records read_file with double-JSON-encoded Windows paths, gate allows edit
   const winStyleNoisy = path.join(fakeHome, '.gemini', 'skill-pool', 'noisy-erp', 'SKILL.md').replace(/\//g, '\\');
   const winStyleLocal = path.join(fakeWs, '.agents', 'skills', 'deploy-cool', 'SKILL.md').replace(/\//g, '\\');
@@ -410,6 +462,7 @@ async function main() {
     keywords: ['ui', 'diseño', 'css'],
     skills: ['antislop-ui'],
     ruleHint: 'Evitar gradientes genericos',
+    enforceBeforeEdit: true,
   });
 
   // Follow-up invocationNum > 0 must immediately emit {} (0 tokens)
@@ -419,15 +472,26 @@ async function main() {
   assert.deepStrictEqual(JSON.parse(intentFollowup.out), {}, 'invocationNum > 0 must skip immediately with {}');
 
   const intentMiss = await runChild(path.join(pluginRes.pluginDir, 'scripts', 'intent-trigger-hook.js'), {
-    conversationId: 'ci-intent-1', invocationNum: 0, workspacePaths: [fakeWs], cwd: fakeWs, lastUserInput: 'Vale hazlo ahora porfa',
+    conversationId: 'ci-intent-1', invocationNum: 0, workspacePaths: [fakeWs], cwd: fakeWs, lastUserInput: 'Que mejorarias de esta app para que consuma poco y no confunda a la ia',
   });
-  assert.deepStrictEqual(JSON.parse(intentMiss.out), {}, 'casual prompt must emit {} (0 tokens)');
+  assert.deepStrictEqual(JSON.parse(intentMiss.out), {}, 'casual/meta prompt must emit {} (0 tokens, no false-positive recall)');
 
   const intentHit = await runChild(path.join(pluginRes.pluginDir, 'scripts', 'intent-trigger-hook.js'), {
     conversationId: 'ci-intent-1', invocationNum: 0, workspacePaths: [fakeWs], cwd: fakeWs, lastUserInput: 'Mejora el diseno UI de esta pantalla',
   });
   const intentHitMsg = JSON.parse(intentHit.out).injectSteps[0].systemMessage.systemMessage;
   assert.ok(intentHitMsg.includes('[Skill Trigger: ui-design]') && intentHitMsg.includes('antislop-ui/SKILL.md') && intentHitMsg.includes('Evitar gradientes genericos'));
+
+  // Trigger with enforceBeforeEdit: true must block edits on unrouted workspace until triggered skill is read
+  const intentGateDeny = await runChild(path.join(pluginRes.pluginDir, 'scripts', 'skill-gate-hook.js'), {
+    conversationId: 'ci-intent-1',
+    workspacePaths: [tmpRoot],
+    cwd: tmpRoot,
+    transcriptPath: path.join(tmpRoot, 'empty-transcript.jsonl'),
+    toolCall: { name: 'edit_file', args: { Path: path.join(tmpRoot, 'app.css') } },
+  });
+  assert.strictEqual(JSON.parse(intentGateDeny.out).decision, 'deny', 'enforceBeforeEdit intent trigger must block edits until triggered skill is read');
+  assert.ok(JSON.parse(intentGateDeny.out).reason.includes('antislop-ui'));
 
   // Automatic memory recall on relevant technical prompt (SQLite WAL)
   const intentMemHit = await runChild(path.join(pluginRes.pluginDir, 'scripts', 'intent-trigger-hook.js'), {

@@ -142,6 +142,7 @@ const TOOLS = [
         title: { type: 'string' },
         content: { type: 'string' },
         summary: { type: 'string' },
+        takeaway: { type: 'string' },
         category: { type: 'string' },
         tags: { type: 'array', items: { type: 'string' } },
         project: { type: 'string' },
@@ -307,6 +308,7 @@ const TOOLS = [
         regex: { type: 'string' },
         ruleHint: { type: 'string' },
         repeatPerTurn: { type: 'boolean' },
+        enforceBeforeEdit: { type: 'boolean' },
         kind: { type: 'string', enum: ['skill', 'mcp'] },
         name: { type: 'string' },
         sourcePath: { type: 'string' },
@@ -1244,6 +1246,7 @@ async function executeTool(name, args = {}) {
             match: args.match,
             workspacePath: args.workspacePath || args.workspace,
             repeatPerTurn: !!args.repeatPerTurn,
+            enforceBeforeEdit: !!args.enforceBeforeEdit,
             enabled: args.enabled,
           });
           return { content: [{ type: 'text', text: JSON.stringify(res) }] };

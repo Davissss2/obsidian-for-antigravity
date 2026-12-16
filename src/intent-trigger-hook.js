@@ -13,9 +13,6 @@
  * - Always fails open returning {}.
  */
 
-const workspaceRouter = require('./workspace-router');
-const fastCtx = require('./project-context-fast');
-
 function emit(obj) {
   process.stdout.write(JSON.stringify(obj) + '\n');
 }
@@ -56,6 +53,10 @@ async function main() {
     const prompt = typeof payload.lastUserInput === 'string' ? payload.lastUserInput.trim() : '';
     if (!prompt) { emit({}); return; }
 
+    // Lazy-load heavy modules only on turn 0 with non-empty prompt
+    const workspaceRouter = require('./workspace-router');
+    const fastCtx = require('./project-context-fast');
+
     const convId = payload.conversationId || 'default';
     const promptHash = workspaceRouter.simpleHash(prompt);
     const state = workspaceRouter.loadHookState(convId);
@@ -91,6 +92,12 @@ async function main() {
           if (seenSkills.has(s.name)) continue;
           seenSkills.add(s.name);
           skillRefs.push(s.path ? `${s.name} (${s.path})` : s.name);
+          if (h.enforceBeforeEdit && s.path) {
+            if (!Array.isArray(state.pendingSkills)) state.pendingSkills = [];
+            if (!state.pendingSkills.some((p) => p && p.name === s.name)) {
+              state.pendingSkills.push({ name: s.name, path: s.path });
+            }
+          }
         }
         if (h.ruleHint) hints.push(h.ruleHint);
       }
@@ -120,6 +127,7 @@ async function main() {
         const recalled = fastCtx.recallMemoriesFast(vaultPath, prompt, {
           project: projInfo.projectName,
           aliases: projInfo.aliases,
+          wsRoot: projInfo.wsRoot,
           limit: settings.recallLimit,
           excludeTitles: state.recalledMemories || [],
         });
@@ -128,9 +136,11 @@ async function main() {
           const memItems = [];
           for (const m of recalled) {
             state.recalledMemories.push(m.title);
-            const detail = m.snippet && m.snippet.length >= 20
-              ? m.snippet.slice(0, 120)
-              : (m.summary ? m.summary.slice(0, 110) : '');
+            const detail = m.takeaway
+              ? fastCtx.trimWordBoundary(m.takeaway, 120)
+              : (m.summary && m.summary.length >= 16
+                  ? fastCtx.trimWordBoundary(m.summary, 115)
+                  : (m.snippet ? fastCtx.trimWordBoundary(m.snippet, 115) : ''));
             const viaTag = m.viaGraph ? ` [via [[${m.viaGraph}]]]` : '';
             memItems.push(`[[${m.title}]]${viaTag}${detail ? `: ${detail}` : ''}`);
           }

@@ -1456,6 +1456,44 @@ function getSoulAndProfile(vaultPath, options = {}) {
   };
 }
 
+function normalizeRuleForDedupe(line) {
+  return String(line || '')
+    .trim()
+    .replace(/^(?:[-*]|\d+\.)\s+/, '')
+    .replace(/^`\[\d{4}-\d{2}-\d{2}\]`\s*/, '')
+    .replace(/^\[\d{4}-\d{2}-\d{2}\]\s*/, '')
+    .replace(/\*\*/g, '')
+    .replace(/^PROHIBIDO:\s*/i, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .toLowerCase();
+}
+
+function dedupeRuleBlock(rawBlock) {
+  if (!rawBlock) return '';
+  const seen = new Set();
+  const out = [];
+  for (const line of String(rawBlock).split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (!trimmed || trimmed.startsWith('<!--')) continue;
+    const isList = /^(?:[-*]|\d+\.)\s+/.test(trimmed);
+    if (!isList) {
+      out.push(trimmed);
+      continue;
+    }
+    const stripped = trimmed
+      .replace(/^(?:[-*]|\d+\.)\s+/, '')
+      .replace(/^`\[\d{4}-\d{2}-\d{2}\]`\s*/, '')
+      .replace(/^\[\d{4}-\d{2}-\d{2}\]\s*/, '')
+      .trim();
+    const key = normalizeRuleForDedupe(stripped);
+    if (!key || seen.has(key)) continue;
+    seen.add(key);
+    out.push(`- ${stripped}`);
+  }
+  return out.join('\n').trim();
+}
+
 function recordUserLearning(vaultPath, learningText, options = {}) {
   if (!vaultPath || !fs.existsSync(vaultPath)) return null;
   ensureSoulAndProfile(vaultPath, options);
@@ -1474,12 +1512,26 @@ function recordUserLearning(vaultPath, learningText, options = {}) {
   const isGlobal = !project || project.toLowerCase() === 'global';
   const now = new Date().toISOString().split('T')[0];
   const entry = `- \`[${now}]\` ${cleanLearning}`;
+  const targetNorm = normalizeRuleForDedupe(cleanLearning);
 
   if (isGlobal) {
     const userPath = path.join(vaultPath, '00_Agente', 'USER.md');
     if (!fs.existsSync(userPath)) return null;
 
     let content = fs.readFileSync(userPath, 'utf8');
+    const existingLines = content.split(/\r?\n/).map(normalizeRuleForDedupe);
+    if (existingLines.includes(targetNorm)) {
+      return { updated: false, duplicate: true, entry, target: userPath, scope: 'global' };
+    }
+    if ((content.length + entry.length + 1) > HERMES_USER_MAX_CHARS) {
+      return {
+        updated: false,
+        error: `Cuota excedida en USER.md (${content.length + entry.length}/${HERMES_USER_MAX_CHARS} chars). Usa memory_update(prune/replace) para compactar primero.`,
+        target: userPath,
+        scope: 'global',
+      };
+    }
+
     if (content.includes('## 4. Aprendizajes y Preferencias Dinámicas Acumuladas')) {
       content = content.replace(
         '## 4. Aprendizajes y Preferencias Dinámicas Acumuladas',
@@ -1522,23 +1574,29 @@ function recordUserLearning(vaultPath, learningText, options = {}) {
       }
     }
 
+    let duplicate = false;
     if (fs.existsSync(projFile)) {
       let pContent = fs.readFileSync(projFile, 'utf8');
-      const h = '## Reglas y Condiciones Obligatorias del Proyecto';
-      const hAlt = '## Project Rules & Constraints';
-      if (pContent.includes(h)) {
-        pContent = pContent.replace(h, `${h}\n${entry}`);
-      } else if (pContent.includes(hAlt)) {
-        pContent = pContent.replace(hAlt, `${hAlt}\n${entry}`);
+      const existingNorms = pContent.split(/\r?\n/).map(normalizeRuleForDedupe);
+      if (existingNorms.includes(targetNorm)) {
+        duplicate = true;
       } else {
-        const splitIdx = pContent.lastIndexOf('---');
-        if (splitIdx !== -1) {
-          pContent = pContent.slice(0, splitIdx) + `${h}\n${entry}\n\n` + pContent.slice(splitIdx);
+        const h = '## Reglas y Condiciones Obligatorias del Proyecto';
+        const hAlt = '## Project Rules & Constraints';
+        if (pContent.includes(h)) {
+          pContent = pContent.replace(h, `${h}\n${entry}`);
+        } else if (pContent.includes(hAlt)) {
+          pContent = pContent.replace(hAlt, `${hAlt}\n${entry}`);
         } else {
-          pContent += `\n${h}\n${entry}\n`;
+          const splitIdx = pContent.lastIndexOf('---');
+          if (splitIdx !== -1) {
+            pContent = pContent.slice(0, splitIdx) + `${h}\n${entry}\n\n` + pContent.slice(splitIdx);
+          } else {
+            pContent += `\n${h}\n${entry}\n`;
+          }
         }
+        fs.writeFileSync(projFile, pContent, 'utf8');
       }
-      fs.writeFileSync(projFile, pContent, 'utf8');
     }
 
     // Mirror immediately to workspace .agents/rules/project-rules.md
@@ -1546,7 +1604,8 @@ function recordUserLearning(vaultPath, learningText, options = {}) {
     const wsSync = syncProjectRulesToWorkspace(vaultPath, wsRoot, project);
 
     return {
-      updated: true,
+      updated: !duplicate,
+      duplicate,
       entry,
       target: projFile,
       scope: 'project',
@@ -1930,11 +1989,13 @@ function saveNewMemory(vaultPath, memoryData) {
   }
 
   const projectFrontmatter = memoryData.project ? `project: "${memoryData.project}"\n` : '';
+  const takeawayClean = memoryData.takeaway ? String(memoryData.takeaway).replace(/[\r\n"]+/g, ' ').trim().slice(0, 160) : '';
+  const takeawayFrontmatter = takeawayClean ? `takeaway: "${takeawayClean}"\n` : '';
   const content = `---
 title: "${title}"
 type: antigravity-memory
 category: "${memoryData.category || 'general'}"
-${projectFrontmatter}tags:
+${projectFrontmatter}${takeawayFrontmatter}tags:
 ${tags.map(t => `  - ${t}`).join('\n')}
 created: ${now}
 updated: ${now}
@@ -3133,11 +3194,11 @@ function syncProjectRulesToWorkspace(vaultPath, workspaceRoot, projectName) {
   const apMatch = txt.match(/##\s*(?:Anti-Patrones y Trampas Prohibidas(?: del Proyecto)?|Anti-Patterns & Forbidden Traps)[^\r\n]*\r?\n([\s\S]*?)(?:---|\n##|$)/i);
 
   const rawRules = rulesMatch ? rulesMatch[1].trim() : '';
-  const cleanRules = rawRules.replace(/<!--[\s\S]*?-->/g, '').trim();
+  const cleanRules = dedupeRuleBlock(rawRules.replace(/<!--[\s\S]*?-->/g, '').trim());
 
   let cleanAntiPatterns = '';
   if (apMatch && apMatch[1].trim()) {
-    cleanAntiPatterns = apMatch[1].replace(/<!--[\s\S]*?-->/g, '').trim();
+    cleanAntiPatterns = dedupeRuleBlock(apMatch[1].replace(/<!--[\s\S]*?-->/g, '').trim());
   }
 
   if (!cleanRules && !cleanAntiPatterns) return null;
@@ -3157,13 +3218,11 @@ function syncProjectRulesToWorkspace(vaultPath, workspaceRoot, projectName) {
     '',
     `# Reglas Obligatorias del Proyecto (${resolvedName})`,
     '',
-    'Estas reglas han sido registradas en Obsidian Second Brain y son de OBLIGATORIO CUMPLIMIENTO en cada intervencion del agente en este workspace:',
-    '',
     cleanRules ? `## Condiciones y Flujo de Trabajo\n${cleanRules}\n` : '',
-    cleanAntiPatterns ? `## Anti-Patrones y Trampas Prohibidas (Errores Recurrentes)\n${cleanAntiPatterns}\n` : '',
+    cleanAntiPatterns ? `## Anti-Patrones y Trampas Prohibidas\n${cleanAntiPatterns}\n` : '',
   ].filter(Boolean).join('\n');
 
-  fs.writeFileSync(ruleFilePath, ruleContent, 'utf8');
+  writeFileIfChanged(ruleFilePath, ruleContent);
   const totalCount = (cleanRules + '\n' + cleanAntiPatterns).split('\n').filter(l => l.trim().startsWith('-')).length;
   return { ruleFilePath, rulesCount: totalCount, project: resolvedName };
 }
@@ -3504,15 +3563,21 @@ function buildContextManifest(vaultPath) {
         const projMatch = txt.match(/^project:\s*"?([^"\r\n]+)"?/m) || txt.match(/###\s*Proyecto:\s*\[\[([^\]]+)\]\]/i);
         const memProject = projMatch ? projMatch[1].trim() : '';
 
+        const takeMatch = txt.match(/^takeaway:\s*"?([^"\r\n]+)"?/m);
+        const takeaway = takeMatch ? takeMatch[1].trim().slice(0, 160) : undefined;
+
         const links = vaultHygiene.extractWikilinks(txt);
+        const referencedPaths = vaultHygiene.extractReferencedPaths(txt).slice(0, 8);
 
         memories.push({
           title,
           category,
           project: memProject || undefined,
+          takeaway,
           summary: summary.slice(0, 180),
           tags,
           links,
+          referencedPaths: referencedPaths.length > 0 ? referencedPaths : undefined,
           bodyExcerpt: bodyClean.slice(0, 1200),
           relPath: `00_Agente/Memorias/${f}`,
           updated: stat.mtime.toISOString().split('T')[0],
@@ -4527,17 +4592,25 @@ function addProjectAntipattern(vaultPath, projectName, ruleText, workspaceRoot =
   }
 
   let content = fs.readFileSync(noteFile, 'utf8');
-  const line = `- **PROHIBIDO:** ${ruleText.trim()}`;
-  if (content.includes('## Anti-Patrones y Trampas Prohibidas')) {
-    content = content.replace(/(## Anti-Patrones y Trampas Prohibidas[^\r\n]*\r?\n)([\s\S]*?)(\r?\n##|$)/, (m, h, body, nextH) => {
-      const cleanBody = body.replace(/<!--[\s\S]*?-->/g, '').trim();
-      const updated = cleanBody ? `${cleanBody}\n${line}` : line;
-      return `${h}${updated}\n${nextH}`;
-    });
+  const cleanRule = String(ruleText || '').replace(/^PROHIBIDO:\s*/i, '').trim();
+  const targetNorm = normalizeRuleForDedupe(cleanRule);
+  const existingNorms = content.split(/\r?\n/).map(normalizeRuleForDedupe);
+  const line = `- **PROHIBIDO:** ${cleanRule}`;
+  let duplicate = false;
+  if (targetNorm && existingNorms.includes(targetNorm)) {
+    duplicate = true;
   } else {
-    content += `\n\n## Anti-Patrones y Trampas Prohibidas\n${line}\n`;
+    if (content.includes('## Anti-Patrones y Trampas Prohibidas')) {
+      content = content.replace(/(## Anti-Patrones y Trampas Prohibidas[^\r\n]*\r?\n)([\s\S]*?)(\r?\n##|$)/, (m, h, body, nextH) => {
+        const cleanBody = body.replace(/<!--[\s\S]*?-->/g, '').trim();
+        const updated = cleanBody ? `${cleanBody}\n${line}` : line;
+        return `${h}${updated}\n${nextH}`;
+      });
+    } else {
+      content += `\n\n## Anti-Patrones y Trampas Prohibidas\n${line}\n`;
+    }
+    fs.writeFileSync(noteFile, content, 'utf8');
   }
-  fs.writeFileSync(noteFile, content, 'utf8');
 
   // Immediately mirror to workspace rules
   try {
@@ -4549,7 +4622,7 @@ function addProjectAntipattern(vaultPath, projectName, ruleText, workspaceRoot =
     if (ws) syncProjectRulesToWorkspace(vaultPath, ws, projectName);
   } catch (e) {}
 
-  return { status: 'ok', project: projectName, rule: ruleText };
+  return { status: 'ok', duplicate, project: projectName, rule: cleanRule };
 }
 
 function removeProjectAntipattern(vaultPath, projectName, ruleText, workspaceRoot = null) {

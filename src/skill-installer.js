@@ -300,28 +300,25 @@ function buildCompactBrainRule({
   proactiveLookup,
   autoSave,
   isEn,
-  normalizedScriptPath,
-  coreMemorySnippet,
   tokenProfile = 'balanced',
 }) {
-  const cleanPersonality = (personality || '').replace(/\s+/g, ' ').trim();
+  const rawPersonality = (personality || '').replace(/\s+/g, ' ').trim();
+  const cleanPersonality = rawPersonality.length > 110 ? rawPersonality.slice(0, 107).trimEnd() + '...' : rawPersonality;
   const isUltra = tokenProfile === 'ultra';
-  const trimmedCore = coreMemorySnippet
-    ? (isUltra ? coreMemorySnippet.slice(0, 260) : coreMemorySnippet.slice(0, 420))
-    : '';
-  const coreBlock = trimmedCore ? ['', '## Core Memory', trimmedCore] : [];
 
+  // Keep always-on AGENTS.md 100% static (no mutable Core Memory or interruptive onboarding)
+  // so Prompt Cache prefix never invalidates mid-session and real tasks are never hijacked.
   if (isEn) {
     const statusLine = personalityConfigured
-      ? `- **Identity:** Agent **${aiName}** | Address user as: **${userCallsign}** | Status: configured (do not ask onboarding).`
-      : `- **Identity:** Agent **${aiName}** | User: **${userCallsign}** | Status: pending first-chat calibration. On first turn ask desired agent name, callsign, and style, then run \`node "${normalizedScriptPath}" personality --ai-name "<n>" --user-callsign "<c>" --personality "<p>"\`.`;
+      ? `- **Identity:** Agent **${aiName}** | User: **${userCallsign}** | Status: configured (do not ask onboarding).`
+      : `- **Identity:** Agent **${aiName}** | User: **${userCallsign}** (configure via \`/obsidian personality\` or UI only if asked).`;
 
     const lookupLine = proactiveLookup
-      ? '2. Hooks auto-inject context/recall; use `obsidian_peek` or `obsidian_triage` on demand.'
+      ? '2. Hooks auto-inject project context, core memory & recall; use `obsidian_peek` or `obsidian_triage` only on demand.'
       : '2. Query Obsidian MCP only on request.';
 
     const saveLine = autoSave
-      ? '3. Zero-spam save: `skill_save` > `obsidian_save_memory` > `obsidian_antipattern` > `memory_update`/`obsidian_learn` > `obsidian_session` (major milestones). Confirm: `> *Obsidian: [[Title]]*`.'
+      ? '3. Zero-spam save decision: bugfix/ADR -> `obsidian_save_memory` | forbidden rule -> `obsidian_antipattern` | repeatable playbook -> `skill_save` | user habit -> `obsidian_learn` | major milestone -> `obsidian_session`. Confirm: `> *Obsidian: [[Title]]*`.'
       : '3. Save notes/skills only on request.';
 
     if (isUltra) {
@@ -333,7 +330,7 @@ function buildCompactBrainRule({
         '# Obsidian Brain',
         statusLine,
         `- **Vault:** \`${vaultPath}\` (MCP \`antigravity-obsidian\`).`,
-        '- Local `.agents/` first; hooks inject context -> `obsidian_peek`/`obsidian_triage` on demand; save fixes via `skill_save`/`obsidian_save_memory`/`obsidian_antipattern`; read `antigravity-obsidian` SKILL only for `/obsidian`, `obsidian_tool`, or `obsidian_workspace_scope`.',
+        '- `.agents/` first; hooks inject context/recall -> `obsidian_peek`/`obsidian_triage` on demand; save: fix->`obsidian_save_memory`, prohibition->`obsidian_antipattern`, playbook->`skill_save`; read `antigravity-obsidian` SKILL only for `/obsidian`, `obsidian_tool`, or `obsidian_workspace_scope`.',
         '',
       ].join('\n');
     }
@@ -345,12 +342,11 @@ function buildCompactBrainRule({
       '---',
       '# Obsidian Brain',
       statusLine,
-      `- **Style:** ${cleanPersonality} ZERO EMOJIS.`,
+      ...(cleanPersonality ? [`- **Base style (subordinate to user/workspace rules):** ${cleanPersonality}`] : []),
       `- **Vault:** \`${vaultPath}\` (MCP \`antigravity-obsidian\`).`,
-      ...coreBlock,
       '',
       '## Protocol',
-      '1. Apply local `.agents/rules/` & `.agents/skills/` first.',
+      '1. Apply local `.agents/rules/` & `.agents/skills/` first (always respect active user/workspace style rules).',
       lookupLine,
       saveLine,
       '4. Read `antigravity-obsidian` SKILL only for `/obsidian`, `obsidian_tool`, or `obsidian_workspace_scope`.',
@@ -360,14 +356,14 @@ function buildCompactBrainRule({
 
   const statusLine = personalityConfigured
     ? `- **Identidad:** Agente **${aiName}** | Trato: **${userCallsign}** | Estado: configurado (no pedir onboarding).`
-    : `- **Identidad:** Agente **${aiName}** | Trato: **${userCallsign}** | Estado: pendiente calibracion inicial. En primer turno pregunta nombre, trato y estilo, y guarda con \`node "${normalizedScriptPath}" personality --ai-name "<n>" --user-callsign "<c>" --personality "<p>"\`.`;
+    : `- **Identidad:** Agente **${aiName}** | Trato: **${userCallsign}** (ajustable via \`/obsidian personality\` o UI solo si se pide).`;
 
   const lookupLine = proactiveLookup
-    ? '2. Hooks inyectan contexto/recall; usar `obsidian_peek` o `obsidian_triage` bajo demanda.'
+    ? '2. Hooks inyectan contexto, memoria base y recall; usar `obsidian_peek` o `obsidian_triage` solo bajo demanda.'
     : '2. Consultar Obsidian MCP solo bajo peticion.';
 
   const saveLine = autoSave
-    ? '3. Cero spam: `skill_save` > `obsidian_save_memory` > `obsidian_antipattern` > `memory_update`/`obsidian_learn` > `obsidian_session` (hitos mayores). Confirmar: `> *Obsidian: [[Titulo]]*`.'
+    ? '3. Cero spam (regla unica): fix/ADR -> `obsidian_save_memory` | prohibicion -> `obsidian_antipattern` | proceso repetible -> `skill_save` | preferencia -> `obsidian_learn` | hito mayor -> `obsidian_session`. Confirmar: `> *Obsidian: [[Titulo]]*`.'
     : '3. Guardar notas o skills solo bajo peticion.';
 
   if (isUltra) {
@@ -379,7 +375,7 @@ function buildCompactBrainRule({
       '# Obsidian Brain',
       statusLine,
       `- **Vault:** \`${vaultPath}\` (MCP \`antigravity-obsidian\`).`,
-      '- Aplica `.agents/` primero; hooks inyectan contexto -> `obsidian_peek`/`obsidian_triage` bajo demanda; guarda fixes via `skill_save`/`obsidian_save_memory`/`obsidian_antipattern`; lee SKILL `antigravity-obsidian` solo para `/obsidian`, `obsidian_tool` o `obsidian_workspace_scope`.',
+      '- `.agents/` primero; hooks inyectan contexto/recall -> `obsidian_peek`/`obsidian_triage` bajo demanda; guarda: fix->`obsidian_save_memory`, prohibicion->`obsidian_antipattern`, proceso->`skill_save`; lee SKILL `antigravity-obsidian` solo para `/obsidian`, `obsidian_tool` o `obsidian_workspace_scope`.',
       '',
     ].join('\n');
   }
@@ -391,12 +387,11 @@ function buildCompactBrainRule({
     '---',
     '# Obsidian Brain',
     statusLine,
-    `- **Estilo:** ${cleanPersonality} CERO EMOJIS.`,
+    ...(cleanPersonality ? [`- **Estilo base (subordinado a reglas del usuario/workspace):** ${cleanPersonality}`] : []),
     `- **Vault:** \`${vaultPath}\` (MCP \`antigravity-obsidian\`).`,
-    ...coreBlock,
     '',
     '## Protocolo',
-    '1. Aplicar `.agents/rules/` y `.agents/skills/` locales primero.',
+    '1. Aplicar `.agents/rules/` y `.agents/skills/` locales primero (respetar siempre reglas de estilo activas).',
     lookupLine,
     saveLine,
     '4. Leer SKILL `antigravity-obsidian` solo para `/obsidian`, `obsidian_tool` o `obsidian_workspace_scope`.',
@@ -442,10 +437,6 @@ function refreshBrainRule(targetVaultPath, options = {}) {
 
   let ruleUpdated = false;
   if (!skippedManualRule) {
-    const coreMemorySnippet = vaultPath
-      ? syncEngine.compileHermesBootstrap(vaultPath, { compact: true, includeSkillsIndex: false, maxChars: 1200 })
-      : '';
-
     const ruleContent = buildCompactBrainRule({
       vaultName,
       vaultPath,
@@ -456,8 +447,6 @@ function refreshBrainRule(targetVaultPath, options = {}) {
       proactiveLookup: state.proactiveLookup,
       autoSave: state.autoSave,
       isEn,
-      normalizedScriptPath,
-      coreMemorySnippet,
       tokenProfile: state.tokenProfile,
     });
 
