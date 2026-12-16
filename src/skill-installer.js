@@ -44,6 +44,18 @@ const LEGACY_DUPLICATE_MCP_SCHEMAS = [
   'tool_list.json',
   'tool_run.json',
   'tool_uninstall.json',
+  'obsidian_search.json',
+  'obsidian_read_note.json',
+  'memory_update.json',
+  'obsidian_learn.json',
+  'obsidian_antipattern.json',
+  'skill_get.json',
+  'skill_save.json',
+  'obsidian_status.json',
+  'obsidian_sync_all.json',
+  'obsidian_consolidate.json',
+  'obsidian_open_note.json',
+  'obsidian_tool.json',
 ];
 
 function getGlobalConfigDir() {
@@ -318,7 +330,7 @@ function buildCompactBrainRule({
       : '2. Query Obsidian MCP only on request.';
 
     const saveLine = autoSave
-      ? '3. Zero-spam save decision: bugfix/ADR -> `obsidian_save_memory` | forbidden rule -> `obsidian_antipattern` | repeatable playbook -> `skill_save` | user habit -> `obsidian_learn` | major milestone -> `obsidian_session`. Confirm: `> *Obsidian: [[Title]]*`.'
+      ? '3. Zero-spam save: bugfix/ADR -> `obsidian_save_memory` | prohibition/rule/habit/core -> `obsidian_memory` | playbook -> `obsidian_skill` | milestone -> `obsidian_session`. Confirm: `> *Obsidian: [[Title]]*`.'
       : '3. Save notes/skills only on request.';
 
     if (isUltra) {
@@ -330,7 +342,7 @@ function buildCompactBrainRule({
         '# Obsidian Brain',
         statusLine,
         `- **Vault:** \`${vaultPath}\` (MCP \`antigravity-obsidian\`).`,
-        '- `.agents/` first; hooks inject context/recall -> `obsidian_peek`/`obsidian_triage` on demand; save: fix->`obsidian_save_memory`, prohibition->`obsidian_antipattern`, playbook->`skill_save`; read `antigravity-obsidian` SKILL only for `/obsidian`, `obsidian_tool`, or `obsidian_workspace_scope`.',
+        '- `.agents/` first; hooks inject context/recall -> `obsidian_peek`/`obsidian_triage` on demand; save: fix->`obsidian_save_memory`, rule/antipattern/habit->`obsidian_memory`, playbook->`obsidian_skill`; read `antigravity-obsidian` SKILL only for `/obsidian`, `obsidian_vault`, or `obsidian_workspace_scope`.',
         '',
       ].join('\n');
     }
@@ -349,7 +361,7 @@ function buildCompactBrainRule({
       '1. Apply local `.agents/rules/` & `.agents/skills/` first (always respect active user/workspace style rules).',
       lookupLine,
       saveLine,
-      '4. Read `antigravity-obsidian` SKILL only for `/obsidian`, `obsidian_tool`, or `obsidian_workspace_scope`.',
+      '4. Read `antigravity-obsidian` SKILL only for `/obsidian`, `obsidian_vault`, or `obsidian_workspace_scope`.',
       '',
     ].join('\n');
   }
@@ -363,7 +375,7 @@ function buildCompactBrainRule({
     : '2. Consultar Obsidian MCP solo bajo peticion.';
 
   const saveLine = autoSave
-    ? '3. Cero spam (regla unica): fix/ADR -> `obsidian_save_memory` | prohibicion -> `obsidian_antipattern` | proceso repetible -> `skill_save` | preferencia -> `obsidian_learn` | hito mayor -> `obsidian_session`. Confirmar: `> *Obsidian: [[Titulo]]*`.'
+    ? '3. Cero spam: fix/ADR -> `obsidian_save_memory` | prohibicion/regla/habito/core -> `obsidian_memory` | proceso -> `obsidian_skill` | hito -> `obsidian_session`. Confirmar: `> *Obsidian: [[Titulo]]*`.'
     : '3. Guardar notas o skills solo bajo peticion.';
 
   if (isUltra) {
@@ -375,7 +387,7 @@ function buildCompactBrainRule({
       '# Obsidian Brain',
       statusLine,
       `- **Vault:** \`${vaultPath}\` (MCP \`antigravity-obsidian\`).`,
-      '- `.agents/` primero; hooks inyectan contexto/recall -> `obsidian_peek`/`obsidian_triage` bajo demanda; guarda: fix->`obsidian_save_memory`, prohibicion->`obsidian_antipattern`, proceso->`skill_save`; lee SKILL `antigravity-obsidian` solo para `/obsidian`, `obsidian_tool` o `obsidian_workspace_scope`.',
+      '- `.agents/` primero; hooks inyectan contexto/recall -> `obsidian_peek`/`obsidian_triage` bajo demanda; guarda: fix->`obsidian_save_memory`, regla/prohibicion/habito->`obsidian_memory`, proceso->`obsidian_skill`; lee SKILL `antigravity-obsidian` solo para `/obsidian`, `obsidian_vault` o `obsidian_workspace_scope`.',
       '',
     ].join('\n');
   }
@@ -394,7 +406,7 @@ function buildCompactBrainRule({
     '1. Aplicar `.agents/rules/` y `.agents/skills/` locales primero (respetar siempre reglas de estilo activas).',
     lookupLine,
     saveLine,
-    '4. Leer SKILL `antigravity-obsidian` solo para `/obsidian`, `obsidian_tool` o `obsidian_workspace_scope`.',
+    '4. Leer SKILL `antigravity-obsidian` solo para `/obsidian`, `obsidian_vault` o `obsidian_workspace_scope`.',
     '',
   ].join('\n');
 }
@@ -487,12 +499,11 @@ function buildSkillMd({ isEn, vaultName, vaultPath, normalizedScriptPath }) {
       '',
       'Connected Vault: **' + vaultName + '** (`' + vaultPath + '`).',
       '',
-      '## Canonical MCP Tools (17 tools, Priority 1)',
-      '- **Project & Retrieval:** `obsidian_project_context`, `obsidian_triage`, `obsidian_peek`, `obsidian_search`, `obsidian_read_note`',
-      '- **Memory & Hermes Loop:** `memory_update`, `obsidian_save_memory`, `obsidian_learn`, `obsidian_antipattern`',
-      '- **Skills & Scoping:** `skill_get`, `skill_save`, `obsidian_workspace_scope` (`inspect` | `configure` | `remove` | `pool_move` | `pool_import` | `pool_restore` | `set_trigger` | `remove_trigger` | `list_triggers` | `recommend` | `audit` | `list_routes`)',
-      '- **Sessions:** `obsidian_session` (`save` | `last` | `list` | `recall` | `prune`)',
-      '- **Dynamic Tools & Vault:** `obsidian_tool` (`list` | `install` | `create` | `run` | `uninstall`), `obsidian_status`, `obsidian_sync_all`, `obsidian_open_note`',
+      '## Canonical MCP Tools (10 tools, Priority 1)',
+      '- **Project & Retrieval:** `obsidian_project_context`, `obsidian_triage` (`mode: triage|search`), `obsidian_peek` (`mode: peek|full`)',
+      '- **Memory & Rules:** `obsidian_save_memory` (auto-dedupes), `obsidian_memory` (`kind: core|user|rule|antipattern`)',
+      '- **Skills & Scoping:** `obsidian_skill` (`get|save`), `obsidian_workspace_scope` (`inspect|configure|remove|pool_move|pool_import|pool_restore|set_trigger|remove_trigger|list_triggers|recommend|audit|list_routes`)',
+      '- **Sessions, Admin & UI:** `obsidian_session` (`save|last|list|recall|prune`), `obsidian_vault` (`status|sync|consolidate|open|tool`), `obsidian_hub_ui`',
       '',
       '## Chat Slash Commands (/obsidian) & CLI Fallback',
       '',
@@ -535,12 +546,11 @@ function buildSkillMd({ isEn, vaultName, vaultPath, normalizedScriptPath }) {
     '',
     'Boveda conectada: **' + vaultName + '** (`' + vaultPath + '`).',
     '',
-    '## Herramientas MCP Canonicas (17 tools, Prioridad 1)',
-    '- **Proyecto y Consulta:** `obsidian_project_context`, `obsidian_triage`, `obsidian_peek`, `obsidian_search`, `obsidian_read_note`',
-    '- **Memoria y Hermes:** `memory_update`, `obsidian_save_memory`, `obsidian_learn`, `obsidian_antipattern`',
-    '- **Skills y Scoping por Carpeta:** `skill_get`, `skill_save`, `obsidian_workspace_scope` (`inspect` | `configure` | `remove` | `pool_move` | `pool_import` | `pool_restore` | `set_trigger` | `remove_trigger` | `list_triggers` | `recommend` | `audit` | `list_routes`)',
-    '- **Sesiones:** `obsidian_session` (`save` | `last` | `list` | `recall` | `prune`)',
-    '- **Tools Dinamicas y Vault:** `obsidian_tool` (`list` | `install` | `create` | `run` | `uninstall`), `obsidian_status`, `obsidian_sync_all`, `obsidian_open_note`',
+    '## Herramientas MCP Canonicas (10 tools, Prioridad 1)',
+    '- **Proyecto y Consulta:** `obsidian_project_context`, `obsidian_triage` (`mode: triage|search`), `obsidian_peek` (`mode: peek|full`)',
+    '- **Memoria y Reglas:** `obsidian_save_memory` (auto-deduplica), `obsidian_memory` (`kind: core|user|rule|antipattern`)',
+    '- **Skills y Scoping por Carpeta:** `obsidian_skill` (`get|save`), `obsidian_workspace_scope` (`inspect|configure|remove|pool_move|pool_import|pool_restore|set_trigger|remove_trigger|list_triggers|recommend|audit|list_routes`)',
+    '- **Sesiones, Vault y UI:** `obsidian_session` (`save|last|list|recall|prune`), `obsidian_vault` (`status|sync|consolidate|open|tool`), `obsidian_hub_ui`',
     '',
     '## Comandos de Chat (/obsidian) y Fallback CLI',
     '',

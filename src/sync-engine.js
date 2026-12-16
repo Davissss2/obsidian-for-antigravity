@@ -1575,29 +1575,37 @@ function recordUserLearning(vaultPath, learningText, options = {}) {
     }
 
     let duplicate = false;
-    if (fs.existsSync(projFile)) {
-      let pContent = fs.readFileSync(projFile, 'utf8');
-      const existingNorms = pContent.split(/\r?\n/).map(normalizeRuleForDedupe);
-      if (existingNorms.includes(targetNorm)) {
-        duplicate = true;
-      } else {
-        const h = '## Reglas y Condiciones Obligatorias del Proyecto';
-        const hAlt = '## Project Rules & Constraints';
-        if (pContent.includes(h)) {
-          pContent = pContent.replace(h, `${h}\n${entry}`);
-        } else if (pContent.includes(hAlt)) {
-          pContent = pContent.replace(hAlt, `${hAlt}\n${entry}`);
+      if (fs.existsSync(projFile)) {
+        let pContent = fs.readFileSync(projFile, 'utf8');
+        const existingNorms = pContent.split(/\r?\n/).map(normalizeRuleForDedupe);
+        if (existingNorms.includes(targetNorm)) {
+          duplicate = true;
         } else {
-          const splitIdx = pContent.lastIndexOf('---');
-          if (splitIdx !== -1) {
-            pContent = pContent.slice(0, splitIdx) + `${h}\n${entry}\n\n` + pContent.slice(splitIdx);
+          const h = '## Reglas y Condiciones Obligatorias del Proyecto';
+          const hAlt = '## Project Rules & Constraints';
+          if (pContent.includes(h)) {
+            pContent = pContent.replace(h, `${h}\n${entry}`);
+          } else if (pContent.includes(hAlt)) {
+            pContent = pContent.replace(hAlt, `${hAlt}\n${entry}`);
           } else {
-            pContent += `\n${h}\n${entry}\n`;
+            const splitIdx = pContent.lastIndexOf('---');
+            if (splitIdx !== -1) {
+              pContent = pContent.slice(0, splitIdx) + `${h}\n${entry}\n\n` + pContent.slice(splitIdx);
+            } else {
+              pContent += `\n${h}\n${entry}\n`;
+            }
           }
+          fs.writeFileSync(projFile, pContent, 'utf8');
         }
-        fs.writeFileSync(projFile, pContent, 'utf8');
+      } else {
+        const projFolderPath = path.dirname(projFile);
+        if (!fs.existsSync(projFolderPath)) fs.mkdirSync(projFolderPath, { recursive: true });
+        fs.writeFileSync(
+          projFile,
+          `# Arquitectura — ${safeProj}\n\n## Reglas y Condiciones Obligatorias del Proyecto\n${entry}\n`,
+          'utf8'
+        );
       }
-    }
 
     // Mirror immediately to workspace .agents/rules/project-rules.md
     const wsRoot = options.workspaceRoot || options.workspacePath || process.cwd();
@@ -1972,6 +1980,37 @@ function saveNewMemory(vaultPath, memoryData) {
   const cleanTitle = sanitizeFilename(title);
   const obsFile = path.join(memoriaFolder, `${cleanTitle}.md`);
   const now = new Date().toISOString().split('T')[0];
+
+  // Optional write-time near-duplicate prevention (merges into existing memory when Jaccard >= 0.78)
+  if (memoryData.dedupe === true && !fs.existsSync(obsFile) && fs.existsSync(memoriaFolder)) {
+    try {
+      const incomingTokens = new Set(tokenize(`${title} ${memoryData.summary || ''}`));
+      const targetProj = String(memoryData.project || '').toLowerCase().trim();
+      for (const f of fs.readdirSync(memoriaFolder)) {
+        if (!f.endsWith('.md') || f.startsWith('00')) continue;
+        const fp = path.join(memoriaFolder, f);
+        const raw = fs.readFileSync(fp, 'utf8');
+        const projM = raw.match(/^project:\s*"?([^"\r\n]+)"?/m);
+        const existingProj = projM ? projM[1].trim().toLowerCase() : '';
+        if (targetProj && existingProj && targetProj !== existingProj) continue;
+        const titleM = raw.match(/^title:\s*"?([^"\r\n]+)"?/m);
+        const existingTitle = titleM ? titleM[1].trim() : f.replace(/\.md$/, '');
+        const sumM = raw.match(/>\s*\[!(?:NOTE|ABSTRACT|INFO)\][^\r\n]*\r?\n>\s*([^\r\n]+)/i);
+        const existingTokens = new Set(tokenize(`${existingTitle} ${sumM ? sumM[1] : ''}`));
+        if (vaultHygiene.jaccardSimilarity(incomingTokens, existingTokens) >= 0.78) {
+          let updatedRaw = raw.replace(/^updated:\s*[^\r\n]+/m, `updated: ${now}`);
+          const appendBlock = `\n### Actualizacion (${now}) — ${title}\n${memoryData.content || memoryData.summary || ''}\n`;
+          const footerMarker = '\n---\n*Conexiones del Grafo:*';
+          const fIdx = updatedRaw.lastIndexOf(footerMarker);
+          updatedRaw = fIdx !== -1
+            ? updatedRaw.slice(0, fIdx) + appendBlock + updatedRaw.slice(fIdx)
+            : updatedRaw.trimEnd() + '\n' + appendBlock;
+          fs.writeFileSync(fp, updatedRaw, 'utf8');
+          return { title: existingTitle, mergedInto: existingTitle, path: fp };
+        }
+      }
+    } catch (e) {}
+  }
 
   const tags = Array.isArray(memoryData.tags) ? memoryData.tags : ['antigravity/memoria'];
   if (!tags.includes('antigravity/memoria')) tags.push('antigravity/memoria');
@@ -3694,9 +3733,28 @@ function getContextManifest(vaultPath, forceRebuild = false) {
   const manifestFile = path.join(vaultPath, 'context-manifest.json');
   if (!forceRebuild && fs.existsSync(manifestFile)) {
     try {
+      const mStat = fs.statSync(manifestFile);
       const data = JSON.parse(fs.readFileSync(manifestFile, 'utf8'));
       const diffMs = Date.now() - new Date(data.updatedAt || 0).getTime();
-      if (diffMs < 7200000) return data;
+      if (diffMs < 7200000) {
+        // Fast freshness check (<2ms): rebuild immediately if any memory note changed after manifest
+        const memDir = path.join(vaultPath, '00_Agente', 'Memorias');
+        let stale = false;
+        if (fs.existsSync(memDir)) {
+          const diskFiles = fs.readdirSync(memDir).filter((f) => f.endsWith('.md') && !f.startsWith('00'));
+          if (diskFiles.length !== (Array.isArray(data.memories) ? data.memories.length : 0)) {
+            stale = true;
+          } else {
+            for (const f of diskFiles) {
+              if (fs.statSync(path.join(memDir, f)).mtimeMs > mStat.mtimeMs + 500) {
+                stale = true;
+                break;
+              }
+            }
+          }
+        }
+        if (!stale) return data;
+      }
     } catch (e) {}
   }
   return buildContextManifest(vaultPath);

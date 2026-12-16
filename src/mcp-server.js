@@ -72,11 +72,12 @@ function resolveProjectName(args = {}) {
   }
 }
 
-// Canonical Token-Lean Tools + Native Antigravity 2.0 MCP App Entrypoint
+// Canonical Token-Lean Tools (10 model-visible + 1 app-only)
+// All 19 previous tool names remain supported as hidden backwards-compatible aliases in executeTool().
 const TOOLS = [
   {
     name: 'obsidian_project_context',
-    description: 'Compact project snapshot: stack, antipatterns, last session, skills.',
+    description: 'Compact project snapshot: antipatterns, rules, last session, memories, skills.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -87,33 +88,13 @@ const TOOLS = [
   },
   {
     name: 'obsidian_triage',
-    description: 'Fast BM25 + 1-hop graph triage over memories, skills, and blueprints.',
+    description: 'Search/recall vault via BM25 + 1-hop graph (mode=triage) or folder text search (mode=search).',
     inputSchema: {
       type: 'object',
       properties: {
         query: { type: 'string' },
+        mode: { type: 'string', enum: ['triage', 'search'] },
         project: { type: 'string' },
-        limit: { type: 'number' },
-      },
-      required: ['query'],
-    },
-  },
-  {
-    name: 'obsidian_peek',
-    description: 'Extract summary and solution from a vault note without boilerplate.',
-    inputSchema: {
-      type: 'object',
-      properties: { noteName: { type: 'string' } },
-      required: ['noteName'],
-    },
-  },
-  {
-    name: 'obsidian_search',
-    description: 'Search vault notes by text and folder.',
-    inputSchema: {
-      type: 'object',
-      properties: {
-        query: { type: 'string' },
         folder: { type: 'string', enum: ['Memoria', 'Skills', 'Proyectos', 'Sesiones', 'Todas'] },
         limit: { type: 'number' },
       },
@@ -121,21 +102,22 @@ const TOOLS = [
     },
   },
   {
-    name: 'obsidian_read_note',
-    description: 'Read a vault note with maxChars pagination.',
+    name: 'obsidian_peek',
+    description: 'Read a vault note: compact summary+fix (mode=peek) or paginated raw content (mode=full).',
     inputSchema: {
       type: 'object',
       properties: {
-        noteNameOrPath: { type: 'string' },
+        noteName: { type: 'string' },
+        mode: { type: 'string', enum: ['peek', 'full'] },
         maxChars: { type: 'number' },
         offset: { type: 'number' },
       },
-      required: ['noteNameOrPath'],
+      required: ['noteName'],
     },
   },
   {
     name: 'obsidian_save_memory',
-    description: 'Save technical fix, root cause, or ADR to 00_Agente/Memorias/.',
+    description: 'Save technical fix, root cause, takeaway, or ADR to 00_Agente/Memorias/ (auto-dedupes).',
     inputSchema: {
       type: 'object',
       properties: {
@@ -146,42 +128,34 @@ const TOOLS = [
         category: { type: 'string' },
         tags: { type: 'array', items: { type: 'string' } },
         project: { type: 'string' },
+        allowDuplicate: { type: 'boolean' },
         workspacePath: { type: 'string' },
       },
       required: ['title', 'content'],
     },
   },
   {
-    name: 'memory_update',
-    description: 'Update bounded USER.md (<=1500c) or MEMORY.md (<=2500c).',
+    name: 'obsidian_memory',
+    description: 'Manage bounded MEMORY.md/USER.md, user habits, project rules, and antipatterns.',
     inputSchema: {
       type: 'object',
       properties: {
-        target: { type: 'string', enum: ['USER.md', 'MEMORY.md'] },
-        operation: { type: 'string', enum: ['append', 'replace', 'prune'] },
+        kind: { type: 'string', enum: ['core', 'user', 'rule', 'antipattern'] },
+        action: { type: 'string', enum: ['add', 'append', 'replace', 'prune', 'remove', 'list'] },
         content: { type: 'string' },
-      },
-      required: ['target', 'operation', 'content'],
-    },
-  },
-  {
-    name: 'skill_get',
-    description: 'Read skill playbook from 01_Skills/ or .agents/skills/.',
-    inputSchema: {
-      type: 'object',
-      properties: {
-        skill_name: { type: 'string' },
+        project: { type: 'string' },
         workspacePath: { type: 'string' },
       },
-      required: ['skill_name'],
+      required: ['kind'],
     },
   },
   {
-    name: 'skill_save',
-    description: 'Create or update a procedural skill (global or project).',
+    name: 'obsidian_skill',
+    description: 'Read (action=get) or create/update (action=save) a procedural skill (global or project).',
     inputSchema: {
       type: 'object',
       properties: {
+        action: { type: 'string', enum: ['get', 'save'] },
         skill_name: { type: 'string' },
         content: { type: 'string' },
         description: { type: 'string' },
@@ -190,21 +164,7 @@ const TOOLS = [
         triggers: { type: 'array', items: { type: 'string' } },
         workspacePath: { type: 'string' },
       },
-      required: ['skill_name', 'content'],
-    },
-  },
-  {
-    name: 'obsidian_antipattern',
-    description: 'Manage project antipatterns (add|remove|list) synced to .agents/rules/.',
-    inputSchema: {
-      type: 'object',
-      properties: {
-        action: { type: 'string', enum: ['add', 'remove', 'list'] },
-        rule: { type: 'string' },
-        project: { type: 'string' },
-        workspacePath: { type: 'string' },
-      },
-      required: ['action'],
+      required: ['action', 'skill_name'],
     },
   },
   {
@@ -225,63 +185,6 @@ const TOOLS = [
         workspacePath: { type: 'string' },
       },
       required: ['action'],
-    },
-  },
-  {
-    name: 'obsidian_learn',
-    description: 'Persist global preference or project rule ([Project] rule).',
-    inputSchema: {
-      type: 'object',
-      properties: {
-        habit: { type: 'string' },
-        project: { type: 'string' },
-        workspacePath: { type: 'string' },
-      },
-      required: ['habit'],
-    },
-  },
-  {
-    name: 'obsidian_tool',
-    description: 'Manage user dynamic CLI tools (list|install|create|run|uninstall).',
-    inputSchema: {
-      type: 'object',
-      properties: {
-        action: { type: 'string', enum: ['list', 'install', 'create', 'run', 'uninstall'] },
-        repoUrl: { type: 'string' },
-        name: { type: 'string' },
-        description: { type: 'string' },
-        command: { type: 'string' },
-        type: { type: 'string', enum: ['cli', 'script'] },
-        toolName: { type: 'string' },
-        args: { type: 'array', items: { type: 'string' } },
-      },
-      required: ['action'],
-    },
-  },
-  {
-    name: 'obsidian_status',
-    description: 'Vault connection status and compact stats.',
-    inputSchema: { type: 'object', properties: {} },
-  },
-  {
-    name: 'obsidian_sync_all',
-    description: 'Sync vault skills, memories, KIs, project, manifest, and optional team knowledge.',
-    inputSchema: {
-      type: 'object',
-      properties: {
-        workspacePath: { type: 'string' },
-        syncToKnowledge: { type: 'boolean' },
-        syncTeam: { type: 'boolean' },
-      },
-    },
-  },
-  {
-    name: 'obsidian_open_note',
-    description: 'Open note in Obsidian Desktop.',
-    inputSchema: {
-      type: 'object',
-      properties: { notePath: { type: 'string' } },
-      required: ['notePath'],
     },
   },
   {
@@ -319,18 +222,31 @@ const TOOLS = [
     },
   },
   {
-    name: 'obsidian_consolidate',
-    description: 'Audit and safely archive duplicate/stale vault memories and broken refs.',
+    name: 'obsidian_vault',
+    description: 'Vault admin & dynamic CLI tools: status|sync|consolidate|open|tool.',
     inputSchema: {
       type: 'object',
       properties: {
+        action: { type: 'string', enum: ['status', 'sync', 'consolidate', 'open', 'tool'] },
+        workspacePath: { type: 'string' },
+        project: { type: 'string' },
+        notePath: { type: 'string' },
+        syncToKnowledge: { type: 'boolean' },
+        syncTeam: { type: 'boolean' },
         dryRun: { type: 'boolean' },
         archive: { type: 'boolean' },
         staleDays: { type: 'number' },
         duplicateThreshold: { type: 'number' },
-        workspacePath: { type: 'string' },
-        project: { type: 'string' },
+        toolAction: { type: 'string', enum: ['list', 'install', 'create', 'run', 'uninstall'] },
+        repoUrl: { type: 'string' },
+        name: { type: 'string' },
+        description: { type: 'string' },
+        command: { type: 'string' },
+        type: { type: 'string', enum: ['cli', 'script'] },
+        toolName: { type: 'string' },
+        args: { type: 'array', items: { type: 'string' } },
       },
+      required: ['action'],
     },
   },
   {
@@ -718,17 +634,39 @@ async function executeTool(name, args = {}) {
       }
 
       case 'obsidian_triage': {
+        if (args.mode === 'search' || args.folder) {
+          return executeTool('obsidian_search', args);
+        }
         const result = syncEngine.triageContext(vaultPath, args.query, {
           project: args.project,
           limit: args.limit || 2,
         });
+        const outLines = [];
+        if (result.skillMatch) {
+          outLines.push(`Skill: ${result.skillMatch.name} (${result.skillMatch.scope}) — ${result.skillMatch.summary}`);
+        }
+        for (const m of result.memories || []) {
+          const via = m.viaGraph ? ` [via [[${m.viaGraph}]]]` : '';
+          const proj = m.project ? ` [${m.project}]` : '';
+          outLines.push(`- [[${m.title}]]${proj}${via}: ${m.takeaway || m.summary || m.snippet || ''}`);
+        }
         return {
-          content: [{ type: 'text', text: JSON.stringify(result) }],
+          content: [{
+            type: 'text',
+            text: outLines.length > 0 ? outLines.join('\n') : `Sin antecedentes para "${args.query}".`,
+          }],
         };
       }
 
       case 'obsidian_peek': {
-        const result = syncEngine.peekMemory(vaultPath, args.noteName);
+        if (args.mode === 'full' || args.maxChars !== undefined || args.offset !== undefined) {
+          return executeTool('obsidian_read_note', {
+            noteNameOrPath: args.noteName || args.noteNameOrPath,
+            maxChars: args.maxChars,
+            offset: args.offset,
+          });
+        }
+        const result = syncEngine.peekMemory(vaultPath, args.noteName || args.noteNameOrPath);
         if (result.error) {
           return { isError: true, content: [{ type: 'text', text: result.error }] };
         }
@@ -738,6 +676,48 @@ async function executeTool(name, args = {}) {
             text: `# ${result.title} [${result.category.toUpperCase()}]\nResumen: ${result.summary}\n\nSolucion:\n${result.solution}`,
           }],
         };
+      }
+
+      case 'obsidian_memory': {
+        const kind = String(args.kind || 'rule').toLowerCase();
+        const act = String(args.action || (kind === 'antipattern' ? 'list' : 'add')).toLowerCase();
+        if (kind === 'antipattern') {
+          return executeTool('obsidian_antipattern', {
+            action: act,
+            rule: args.content || args.rule,
+            project: args.project,
+            workspacePath: args.workspacePath,
+          });
+        }
+        if (kind === 'core' || (kind === 'user' && (act === 'replace' || act === 'prune'))) {
+          return executeTool('memory_update', {
+            target: kind === 'core' ? 'MEMORY.md' : 'USER.md',
+            operation: act === 'add' ? 'append' : act,
+            content: args.content || '',
+          });
+        }
+        return executeTool('obsidian_learn', {
+          habit: args.content || args.habit || '',
+          project: kind === 'user' ? 'global' : args.project,
+          workspacePath: args.workspacePath,
+        });
+      }
+
+      case 'obsidian_skill': {
+        const act = String(args.action || 'get').toLowerCase();
+        if (act === 'save') {
+          return executeTool('skill_save', args);
+        }
+        return executeTool('skill_get', args);
+      }
+
+      case 'obsidian_vault': {
+        const act = String(args.action || 'status').toLowerCase();
+        if (act === 'sync') return executeTool('obsidian_sync_all', args);
+        if (act === 'consolidate') return executeTool('obsidian_consolidate', args);
+        if (act === 'open') return executeTool('obsidian_open_note', args);
+        if (act === 'tool') return executeTool('obsidian_tool', { ...args, action: args.toolAction || 'list' });
+        return executeTool('obsidian_status', args);
       }
 
       case 'obsidian_status': {
@@ -841,7 +821,7 @@ async function executeTool(name, args = {}) {
           content: [{
             type: 'text',
             text: matches.length > 0
-              ? JSON.stringify(matches)
+              ? matches.map((m) => `- [[${m.title}]] (${m.path}): ${m.preview}`).join('\n')
               : `Sin notas coincidentes para "${args.query}".`,
           }],
         };
@@ -874,12 +854,15 @@ async function executeTool(name, args = {}) {
         const result = syncEngine.saveNewMemory(vaultPath, {
           ...args,
           project: args.project || resolveProjectName(args),
+          dedupe: args.allowDuplicate !== true,
         });
-        syncEngine.generateHub(vaultPath, ws);
+        try { syncEngine.buildContextManifest(vaultPath); } catch (e) {}
         return {
           content: [{
             type: 'text',
-            text: `Memoria "${result.title}" guardada en Obsidian: ${result.path}`,
+            text: result.mergedInto
+              ? `Memoria fusionada en existente "${result.mergedInto}" (evitado duplicado): ${result.path}`
+              : `Memoria "${result.title}" guardada en Obsidian: ${result.path}`,
           }],
         };
       }
@@ -1014,57 +997,28 @@ async function executeTool(name, args = {}) {
 
       case 'obsidian_learn': {
         const ws = resolveEffectiveWorkspace(args);
-        const habit = args.habit || '';
-        let project = args.project || null;
-        if (!project) {
-          const projTagMatch = habit.match(/^\[([a-zA-Z0-9_\-.]+)\]/);
-          if (projTagMatch) project = projTagMatch[1];
+        const habit = String(args.habit || '').trim();
+        if (!habit) {
+          return { isError: true, content: [{ type: 'text', text: 'Falta parametro requerido: habit' }] };
         }
-        const isGlobal = !project || project.toLowerCase() === 'global';
-        const now = new Date().toISOString().split('T')[0];
-        const entry = `- \`[${now}]\` ${habit}`;
-        let target = '';
-
-        if (isGlobal) {
-          // Enforce Hermes bounded quota (1500 chars) on USER.md via updateBoundedMemory
-          const upd = syncEngine.updateBoundedMemory(vaultPath, 'USER.md', 'append', `\`[${now}]\` ${habit}`);
-          if (upd.isError) {
-            return {
-              isError: true,
-              content: [{
-                type: 'text',
-                text: `${upd.error}\nCurrent: ${upd.current_chars || 0}/${upd.limit}\n${upd.instruction || ''}`,
-              }],
-            };
-          }
-          target = '00_Agente/USER.md';
-        } else {
-          const safeProject = syncEngine.sanitizeFilename
-            ? syncEngine.sanitizeFilename(project)
-            : project.replace(/[<>:"/\\|?*\x00-\x1F]/g, '-').trim();
-          const projDir = path.join(vaultPath, '02_Proyectos', safeProject);
-          const archFile = path.join(projDir, 'ARCHITECTURE.md');
-          const flatFile = path.join(vaultPath, '02_Proyectos', `${safeProject}.md`);
-          const projFile = fs.existsSync(archFile) ? archFile : (fs.existsSync(flatFile) ? flatFile : archFile);
-          if (!isPathInsideVault(vaultPath, projFile)) {
-            return { isError: true, content: [{ type: 'text', text: 'Nombre de proyecto invalido fuera del vault.' }] };
-          }
-          if (!fs.existsSync(path.dirname(projFile))) fs.mkdirSync(path.dirname(projFile), { recursive: true });
-          let pContent = fs.existsSync(projFile) ? fs.readFileSync(projFile, 'utf8') : `# Arquitectura — ${safeProject}\n\n## Reglas y Condiciones Obligatorias del Proyecto\n`;
-          const h = '## Reglas y Condiciones Obligatorias del Proyecto';
-          if (pContent.includes(h)) {
-            pContent = pContent.replace(h, `${h}\n${entry}`);
-          } else {
-            pContent += `\n${h}\n${entry}\n`;
-          }
-          fs.writeFileSync(projFile, pContent, 'utf8');
-          try {
-            syncEngine.syncProjectRulesToWorkspace(vaultPath, ws, safeProject);
-          } catch (e) {}
-          target = path.relative(vaultPath, projFile).replace(/\\/g, '/');
+        const res = syncEngine.recordUserLearning(vaultPath, habit, {
+          project: args.project || null,
+          workspacePath: ws,
+        });
+        if (!res || res.error) {
+          return {
+            isError: true,
+            content: [{ type: 'text', text: (res && res.error) || 'No se pudo persistir aprendizaje.' }],
+          };
         }
+        const relTarget = res.target ? path.relative(vaultPath, res.target).replace(/\\/g, '/') : 'vault';
         return {
-          content: [{ type: 'text', text: `Aprendizaje persistido en ${target}: ${entry}` }],
+          content: [{
+            type: 'text',
+            text: res.duplicate
+              ? `Aprendizaje ya registrado en ${relTarget} (duplicado omitido).`
+              : `Aprendizaje persistido en ${relTarget}: ${res.entry}`,
+          }],
         };
       }
 

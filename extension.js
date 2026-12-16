@@ -1492,6 +1492,16 @@ function activate(context) {
         userName: pUser,
         skipSync: true,
       });
+      // Auto-sync native plugin if installed version drifted from extension version
+      try {
+        const pStatus = pluginInstaller.getPluginStatus();
+        if (pStatus && pStatus.installed && pStatus.version !== pluginInstaller.PLUGIN_VERSION) {
+          pluginInstaller.installAntigravityPlugin(activeVault ? activeVault.path : null, {
+            language: pLang,
+            userName: pUser,
+          });
+        }
+      } catch (e) {}
       if (autoSyncEnabled && activeVault && activeVault.exists) {
         syncEngine.syncAll(activeVault.path, getWorkspaceRoot(), { language: pLang, userName: pUser });
       }
@@ -1546,17 +1556,40 @@ function activate(context) {
     } catch (e) {}
   }
 
-  // Periodic auto-sync every 3 minutes (respects autoSync setting and dynamic vault changes)
+  // Periodic auto-sync every 3 minutes — skips syncAll when vault & .agents/ mtime signature is unchanged
+  let lastPeriodicSig = '';
+  const computeSyncSignature = (vPath, wsPath) => {
+    const dirs = [
+      path.join(vPath, '00_Agente', 'Memorias'),
+      path.join(vPath, '01_Skills'),
+      path.join(vPath, '02_Proyectos'),
+      path.join(vPath, '03_Sesiones'),
+      wsPath ? path.join(wsPath, '.agents') : null,
+    ].filter(Boolean);
+    const parts = [];
+    for (const d of dirs) {
+      try {
+        if (!fs.existsSync(d)) continue;
+        const st = fs.statSync(d);
+        parts.push(`${d}:${Math.floor(st.mtimeMs)}`);
+      } catch (e) {}
+    }
+    return parts.join('|');
+  };
   const periodicTimer = setInterval(() => {
     const latestCfg = vscode.workspace.getConfiguration('antigravityObsidian');
     if (latestCfg.get('autoSync') === false) return;
     const currentVault = getActiveOrConfiguredVault(latestCfg.get('vaultPath'));
     if (currentVault && currentVault.exists) {
       try {
-        syncEngine.syncAll(currentVault.path, getWorkspaceRoot(), {
+        const wsRoot = getWorkspaceRoot();
+        const sig = computeSyncSignature(currentVault.path, wsRoot);
+        if (sig && sig === lastPeriodicSig) return;
+        syncEngine.syncAll(currentVault.path, wsRoot, {
           language: latestCfg.get('language') || 'auto',
           userName: latestCfg.get('userName') || '',
         });
+        lastPeriodicSig = computeSyncSignature(currentVault.path, wsRoot);
       } catch (e) {}
     }
   }, 180000);

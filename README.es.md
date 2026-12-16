@@ -14,7 +14,7 @@ Conecta tu boveda local de [Obsidian](https://obsidian.md) con Antigravity AI si
 
 ---
 
-## Que incluye (v1.14.1)
+## Que incluye (v1.14.2)
 
 - **100% Local (Zero Cloud / Zero API Keys):** Todo vive en archivos Markdown estandar dentro de tu Vault de Obsidian.
 - **MCP App Nativa en Antigravity App 2.0 (`ui://obsidian/hub.html`):** Panel interactivo `Obsidian Brain` en el panel lateral (`aux_pane`) y sidebar (`global`) con grafo canvas, buscador/creador de memorias, antipatrones, higiene, scope pool y boton "Attach to Prompt" (`ui/update-model-context`).
@@ -42,14 +42,14 @@ node install-plugin.js
 npm run doctor
 ```
 
-O descarga directa sin `git`: descomprime [`antigravity-obsidian-plugin-1.14.1.zip`](antigravity-obsidian-plugin-1.14.1.zip) dentro de `~/.gemini/config/plugins/`.
+O descarga directa sin `git`: descomprime [`antigravity-obsidian-plugin-1.14.2.zip`](antigravity-obsidian-plugin-1.14.2.zip) dentro de `~/.gemini/config/plugins/`.
 
 ### Extension IDE (VSIX / Open VSX)
 
 ```bash
 ovsx install Davissss2.obsidian-for-antigravity
 # o desde el paquete local:
-code --install-extension obsidian-for-antigravity-1.14.1.vsix
+code --install-extension obsidian-for-antigravity-1.14.2.vsix
 ```
 
 ---

@@ -174,11 +174,12 @@ async function main() {
   assert.strictEqual(installedManifest.displayName, 'Obsidian Brain');
   assert.strictEqual(fs.existsSync(path.join(pluginRes.pluginDir, 'assets', 'logo.svg')), true, 'assets/logo.svg must be installed in plugin dir');
 
-  // Verify all 19 model-visible canonical MCP tool schemas are installed (app-only tools excluded)
+  // Verify all 10 model-visible canonical MCP tool schemas are installed (app-only + consolidated legacy excluded)
   const ideSchemasDir = path.join(fakeHome, '.gemini', 'antigravity-ide', 'mcp', 'antigravity-obsidian');
   const installedSchemas = fs.readdirSync(ideSchemasDir).filter((f) => f.endsWith('.json'));
-  assert.strictEqual(installedSchemas.length, 19, `expected 19 model-visible MCP schemas, got ${installedSchemas.length}`);
+  assert.strictEqual(installedSchemas.length, 10, `expected 10 model-visible MCP schemas, got ${installedSchemas.length}`);
   assert.strictEqual(installedSchemas.includes('obsidian_ui_action.json'), false, 'app-only MCP tool must not be written to model schemas');
+  assert.strictEqual(installedSchemas.includes('obsidian_search.json'), false, 'consolidated legacy schema must not remain on disk');
 
   // Verify standalone ZIP bundle installer layout (install-plugin.js beside scripts/ without src/)
   const fakeBundleDir = path.join(tmpRoot, 'zip-bundle');
@@ -282,6 +283,8 @@ async function main() {
   assert.ok(freshSnap.text.includes('Manual Obsidian Redis Cache Tip'), 'SessionStart must immediately pick up newer manual Obsidian notes');
   const freshRecall = fastCtxMod.recallMemoriesFast(fakeVault, 'redis cache stampede pipeline', { project: 'my-cool-app' });
   assert.ok(freshRecall.some((m) => m.title === 'Manual Obsidian Redis Cache Tip'), 'PreInvocation recall must pick up newer manual Obsidian notes');
+  const freshTriage = syncEngine.triageContext(fakeVault, 'redis cache stampede pipeline', { project: 'my-cool-app' });
+  assert.ok(freshTriage.memories.some((m) => m.title === 'Manual Obsidian Redis Cache Tip'), 'getContextManifest must detect newer manual Obsidian notes immediately without waiting 2h');
 
   const monoWs = path.join(tmpRoot, 'mono-erp');
   fs.mkdirSync(path.join(monoWs, 'erp', 'apps', 'api'), { recursive: true });
@@ -698,7 +701,7 @@ async function main() {
         if (!line.trim()) continue;
         const msg = JSON.parse(line);
         if (msg.id) resMap[msg.id] = msg;
-        if (Object.keys(resMap).length >= 16) {
+        if (Object.keys(resMap).length >= 19) {
           clearTimeout(mcpTimeout);
           child.kill();
           resolve(resMap);
@@ -723,6 +726,9 @@ async function main() {
       { jsonrpc: '2.0', id: 14, method: 'tools/call', params: { name: 'obsidian_hub_ui', arguments: {} } },
       { jsonrpc: '2.0', id: 15, method: 'tools/call', params: { name: 'obsidian_ui_action', arguments: { action: 'refresh' } } },
       { jsonrpc: '2.0', id: 16, method: 'tools/call', params: { name: 'obsidian_consolidate', arguments: { dryRun: true, workspacePath: fakeWs } } },
+      { jsonrpc: '2.0', id: 17, method: 'tools/call', params: { name: 'obsidian_memory', arguments: { kind: 'rule', content: 'Usar siempre consultas parametrizadas', project: 'my-cool-app', workspacePath: fakeWs } } },
+      { jsonrpc: '2.0', id: 18, method: 'tools/call', params: { name: 'obsidian_save_memory', arguments: { title: 'SQLite WAL Concurrency Fix Notes', summary: 'Activar journal_mode WAL y busy_timeout 5000ms en SQLite.', content: 'Extra tip.', project: 'my-cool-app' } } },
+      { jsonrpc: '2.0', id: 19, method: 'tools/call', params: { name: 'obsidian_vault', arguments: { action: 'status' } } },
     ];
     for (const r of reqs) child.stdin.write(JSON.stringify(r) + '\n');
     mcpTimeout = setTimeout(() => { child.kill(); reject(new Error('MCP timeout')); }, 6000);
@@ -733,8 +739,8 @@ async function main() {
   assert.ok(mcpResponses[1].result.capabilities.resources, 'MCP initialize must declare resources capability for MCP App');
 
   const tools = mcpResponses[2].result.tools;
-  assert.strictEqual(tools.length, 20);
-  assert.strictEqual(new Set(tools.map((t) => t.name)).size, 20);
+  assert.strictEqual(tools.length, 11);
+  assert.strictEqual(new Set(tools.map((t) => t.name)).size, 11);
   const hubTool = tools.find((t) => t.name === 'obsidian_hub_ui');
   assert.strictEqual(hubTool._meta.ui.resourceUri, 'ui://obsidian/hub.html');
   assert.strictEqual(hubTool._meta['com.google.antigravity/ui'].entrypoints.length, 2);
@@ -769,6 +775,9 @@ async function main() {
   assert.ok(mcpResponses[15].result.structuredContent && mcpResponses[15].result.structuredContent.stats);
   const consolidateOut = JSON.parse(mcpResponses[16].result.content[0].text);
   assert.strictEqual(consolidateOut.status, 'ok');
+  assert.ok(mcpResponses[17].result.content[0].text.includes('duplicado omitido'), 'obsidian_memory(rule) via MCP must deduplicate existing project rules');
+  assert.ok(mcpResponses[18].result.content[0].text.includes('fusionada'), 'obsidian_save_memory must auto-merge near-duplicate memory instead of creating vault rot');
+  assert.ok(mcpResponses[19].result.content[0].text.includes('"connected":true'), 'obsidian_vault(status) must return vault status');
 
   // 5. Token profile ultra-lean + remove antipattern + archive/delete note verification
   const rmApRes = syncEngine.removeProjectAntipattern(fakeVault, 'my-cool-app', 'Nunca usar fs sync en hot paths', fakeWs);

@@ -5,6 +5,20 @@ All notable changes to the **Obsidian for Antigravity** extension will be docume
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.14.2] - 2026-12-16
+
+### Improved
+- **Consolidated 10-Tool Canonical MCP Surface (`src/mcp-server.js`, `src/skill-installer.js`)**:
+  - Reduced model-visible MCP tools from 19 down to 10 unmistakable verbs (`obsidian_project_context`, `obsidian_triage`, `obsidian_peek`, `obsidian_save_memory`, `obsidian_memory`, `obsidian_skill`, `obsidian_session`, `obsidian_workspace_scope`, `obsidian_vault`, `obsidian_hub_ui`) while keeping all 19+ legacy names working as hidden backwards-compatible aliases and cleaning stale schemas automatically.
+  - Compacted `obsidian_triage` (triage & search modes) from verbose JSON to 1-line-per-hit text (~40-50% fewer response tokens).
+- **Write-Time Deduplication & Instant Manifest Freshness (`src/sync-engine.js`, `src/mcp-server.js`)**:
+  - `obsidian_save_memory` now prevents vault rot at write time by merging near-duplicate memories (Jaccard >= 0.78 within the same project) and refreshes `context-manifest.json` immediately.
+  - `obsidian_learn` / `obsidian_memory` now delegates directly to `syncEngine.recordUserLearning()`, ensuring consistent deduplication and 1,500-char `USER.md` quota enforcement across MCP and CLI.
+  - Added `<2ms` mtime freshness check inside `getContextManifest()` so manual or newly saved Obsidian notes appear immediately in `obsidian_triage` and `obsidian_search` instead of waiting up to 2 hours.
+- **Idle-Zero Extension Sync & Auto Drift Healing (`extension.js`)**:
+  - Added a fast vault/`.agents/` mtime signature check to the 3-minute periodic `autoSync` timer so `syncAll()` skips idle cycles.
+  - Added automatic native plugin version drift check on extension activation so `~/.gemini/config/plugins/antigravity-obsidian/` stays synced automatically.
+
 ## [1.14.1] - 2026-12-16
 
 ### Improved
