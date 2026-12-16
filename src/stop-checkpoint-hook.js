@@ -14,6 +14,8 @@ const fs = require('fs');
 const path = require('path');
 
 const EDIT_TOOL_RE = /^(?:edit_file|write_file|replace_file_content|multi_replace_file_content|mcp_agy-fast_fast_apply_edits)$/i;
+const MCP_EDIT_TOOL_RE = /^(?:apply_edits|fast_apply_edits|edit_file|write_file)$/i;
+const MAX_TRANSCRIPT_TAIL_BYTES = 256 * 1024;
 const MIN_CHECKPOINT_INTERVAL_MS = 10 * 60 * 1000;
 const VAGUE_PROMPT_RE = /^(?:vale|ok|si|hazlo|arregla(?:lo)?|mejora(?:lo)?|sigue|dale|aplica(?:lo)?|continua|perfecto|genial|listo|adelante|go|yes|do it|fix it|continue|proceed|y eso|arreglalo y mejoralo|hazlo ahora|porfa|gracias)[\s.,!?¡¿]*$/i;
 const FILLER_REPLY_RE = /^(?:listo|hecho|perfecto|claro|ok|vale|genial|entendido|done|sure|all set|cambios aplicados|actualizado)[.,!:\s]*$/i;
@@ -126,12 +128,81 @@ function extractAgentSummaryFromEntry(ent, trimFn) {
   return trimFn(lines[0], 105);
 }
 
+function parseMcpToolArgs(args) {
+  if (!args || typeof args !== 'object') return null;
+  const raw = args.Arguments ?? args.arguments;
+  if (!raw) return null;
+  if (typeof raw === 'object') return raw;
+  if (typeof raw === 'string') {
+    const first = unquote(raw);
+    if (first && typeof first === 'object') return first;
+    if (typeof first === 'string') {
+      const second = unquote(first);
+      if (second && typeof second === 'object') return second;
+    }
+  }
+  return null;
+}
+
+function isManualSessionSaveCall(tc) {
+  if (!tc || !tc.name) return false;
+  const n = String(tc.name).trim().toLowerCase();
+  if (n === 'obsidian_session_save') return true;
+  if (n === 'obsidian_session') {
+    const act = tc.args && (tc.args.action ?? tc.args.Action);
+    return String(unquote(String(act || ''))).toLowerCase() === 'save';
+  }
+  if (n === 'call_mcp_tool' && tc.args) {
+    const tName = String(unquote(String(tc.args.ToolName || tc.args.toolName || ''))).toLowerCase();
+    if (tName === 'obsidian_session_save') return true;
+    if (tName === 'obsidian_session') {
+      const mcpArgs = parseMcpToolArgs(tc.args);
+      const act = mcpArgs && (mcpArgs.action ?? mcpArgs.Action);
+      return String(unquote(String(act || ''))).toLowerCase() === 'save';
+    }
+  }
+  return false;
+}
+
+function getEffectiveEditArgs(tc) {
+  if (!tc || !tc.name) return null;
+  const n = String(tc.name).trim();
+  if (EDIT_TOOL_RE.test(n)) return tc.args || null;
+  if (n.toLowerCase() === 'call_mcp_tool' && tc.args) {
+    const tName = String(unquote(String(tc.args.ToolName || tc.args.toolName || ''))).toLowerCase();
+    if (MCP_EDIT_TOOL_RE.test(tName)) {
+      return parseMcpToolArgs(tc.args);
+    }
+  }
+  return null;
+}
+
+function readTranscriptTail(transcriptPath, maxBytes = MAX_TRANSCRIPT_TAIL_BYTES) {
+  const stat = fs.statSync(transcriptPath);
+  if (stat.size <= 0) return '';
+  const offset = stat.size > maxBytes ? stat.size - maxBytes : 0;
+  const len = stat.size - offset;
+  const fd = fs.openSync(transcriptPath, 'r');
+  try {
+    const buf = Buffer.allocUnsafe(len);
+    const bytesRead = fs.readSync(fd, buf, 0, len, offset);
+    let raw = buf.toString('utf8', 0, bytesRead);
+    if (offset > 0) {
+      const firstNl = raw.indexOf('\n');
+      if (firstNl !== -1) raw = raw.slice(firstNl + 1);
+    }
+    return raw;
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
 function analyzeLatestTurn(transcriptPath, lastStepIdx, wsRoot, vaultPath, trimFn) {
   const result = { editedFiles: [], manualSessionSaved: false, maxStepIdx: lastStepIdx || 0, agentSummary: '' };
   if (!transcriptPath || !fs.existsSync(transcriptPath)) return result;
 
   try {
-    const raw = fs.readFileSync(transcriptPath, 'utf8');
+    const raw = readTranscriptTail(transcriptPath);
     const lines = raw.split(/\r?\n/).filter((l) => l && l.trim());
     const entries = [];
     for (const line of lines) {
@@ -163,12 +234,12 @@ function analyzeLatestTurn(transcriptPath, lastStepIdx, wsRoot, vaultPath, trimF
 
       for (const tc of calls) {
         if (!tc || !tc.name) continue;
-        const n = String(tc.name).trim();
-        if (n === 'obsidian_session' || (n === 'call_mcp_tool' && String(unquote(tc.args && tc.args.ToolName)).includes('obsidian_session'))) {
+        if (isManualSessionSaveCall(tc)) {
           result.manualSessionSaved = true;
         }
-        if (EDIT_TOOL_RE.test(n)) {
-          extractEditedFilesFromCall(tc, filesSet, wsRoot, vaultPath);
+        const editArgs = getEffectiveEditArgs(tc);
+        if (editArgs) {
+          extractEditedFilesFromCall({ args: editArgs }, filesSet, wsRoot, vaultPath);
         }
       }
 

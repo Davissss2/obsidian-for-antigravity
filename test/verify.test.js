@@ -486,15 +486,36 @@ async function main() {
   assert.ok(intentHitMsg.includes('[Skill Trigger: ui-design]') && intentHitMsg.includes('antislop-ui/SKILL.md') && intentHitMsg.includes('Evitar gradientes genericos'));
 
   // Trigger with enforceBeforeEdit: true must block edits on unrouted workspace until triggered skill is read
+  const intentTranscript = path.join(tmpRoot, 'intent-transcript.jsonl');
+  fs.writeFileSync(intentTranscript, JSON.stringify({
+    step_index: 1,
+    type: 'PLANNER_RESPONSE',
+    tool_calls: [{ name: 'call_mcp_tool', args: { ToolName: 'obsidian_skill', Arguments: JSON.stringify({ action: 'save', skill_name: 'antislop-ui' }) } }],
+  }) + '\n', 'utf8');
   const intentGateDeny = await runChild(path.join(pluginRes.pluginDir, 'scripts', 'skill-gate-hook.js'), {
     conversationId: 'ci-intent-1',
     workspacePaths: [tmpRoot],
     cwd: tmpRoot,
-    transcriptPath: path.join(tmpRoot, 'empty-transcript.jsonl'),
+    transcriptPath: intentTranscript,
     toolCall: { name: 'edit_file', args: { Path: path.join(tmpRoot, 'app.css') } },
   });
-  assert.strictEqual(JSON.parse(intentGateDeny.out).decision, 'deny', 'enforceBeforeEdit intent trigger must block edits until triggered skill is read');
+  assert.strictEqual(JSON.parse(intentGateDeny.out).decision, 'deny', 'obsidian_skill(action=save) must NOT satisfy enforceBeforeEdit gate');
   assert.ok(JSON.parse(intentGateDeny.out).reason.includes('antislop-ui'));
+
+  // Consolidated obsidian_skill(action=get) via call_mcp_tool MUST satisfy the skill gate
+  fs.appendFileSync(intentTranscript, JSON.stringify({
+    step_index: 2,
+    type: 'PLANNER_RESPONSE',
+    tool_calls: [{ name: 'call_mcp_tool', args: { ToolName: 'obsidian_skill', Arguments: JSON.stringify({ action: 'get', skill_name: 'antislop-ui' }) } }],
+  }) + '\n', 'utf8');
+  const intentGateAllowViaMcp = await runChild(path.join(pluginRes.pluginDir, 'scripts', 'skill-gate-hook.js'), {
+    conversationId: 'ci-intent-1',
+    workspacePaths: [tmpRoot],
+    cwd: tmpRoot,
+    transcriptPath: intentTranscript,
+    toolCall: { name: 'edit_file', args: { Path: path.join(tmpRoot, 'app.css') } },
+  });
+  assert.deepStrictEqual(JSON.parse(intentGateAllowViaMcp.out), { decision: 'allow' }, 'obsidian_skill(action=get) via call_mcp_tool must satisfy enforceBeforeEdit gate');
 
   // Automatic memory recall on relevant technical prompt (SQLite WAL)
   const intentMemHit = await runChild(path.join(pluginRes.pluginDir, 'scripts', 'intent-trigger-hook.js'), {
@@ -542,6 +563,68 @@ async function main() {
   assert.ok(autoSesContent.includes('Arreglado timeout SQLite WAL'), 'vague prompt must use concise agent summary from transcript');
   assert.ok(autoSesContent.includes('`src/db.js`'), 'Stop hook must log clean relative workspace path');
   assert.ok(!autoSesContent.includes('Arreglalo y mejoralo'), 'Stop hook must not persist vague filler prompts');
+
+  // Lazy call_mcp_tool(apply_edits) + read-only obsidian_session(list) + >300KB transcript tail-read
+  const bigStopTranscript = path.join(tmpRoot, 'big-stop-transcript.jsonl');
+  const fillerLine = JSON.stringify({ step_index: 0, type: 'PLANNER_RESPONSE', content: 'x'.repeat(4000) }) + '\n';
+  fs.writeFileSync(bigStopTranscript, fillerLine.repeat(85) + [
+    JSON.stringify({ step_index: 90, type: 'USER_INPUT', content: 'Actualiza rutas MCP en modo lazy' }),
+    JSON.stringify({
+      step_index: 91,
+      type: 'PLANNER_RESPONSE',
+      tool_calls: [
+        { name: 'call_mcp_tool', args: { ToolName: 'obsidian_session', Arguments: JSON.stringify({ action: 'list' }) } },
+        { name: 'call_mcp_tool', args: { ToolName: 'apply_edits', Arguments: JSON.stringify({ edits: [{ path: 'src/lazy-mcp.js' }] }) } },
+      ],
+    }),
+    JSON.stringify({
+      step_index: 92,
+      type: 'PLANNER_RESPONSE',
+      content: '- Actualizado handler lazy MCP en src/lazy-mcp.js.',
+    }),
+  ].join('\n') + '\n', 'utf8');
+  const stopLazyOut = await runChild(path.join(pluginRes.pluginDir, 'scripts', 'stop-checkpoint-hook.js'), {
+    conversationId: 'ci-stop-lazy',
+    terminationReason: 'NO_TOOL_CALL',
+    continuationActive: false,
+    workspacePaths: [fakeWs],
+    cwd: fakeWs,
+    transcriptPath: bigStopTranscript,
+    lastUserInput: 'Actualiza rutas MCP en modo lazy',
+  });
+  assert.deepStrictEqual(JSON.parse(stopLazyOut.out), {});
+  const autoSesAfterLazy = fs.readFileSync(autoSesFile, 'utf8');
+  assert.ok(autoSesAfterLazy.includes('`src/lazy-mcp.js`'), 'Stop hook must detect lazy call_mcp_tool(apply_edits) even on >300KB transcript and not skip on obsidian_session(list)');
+
+  // Explicit obsidian_session(action=save) MUST suppress duplicate auto-checkpoint
+  const manualSaveTranscript = path.join(tmpRoot, 'manual-save-transcript.jsonl');
+  fs.writeFileSync(manualSaveTranscript, [
+    JSON.stringify({ step_index: 1, type: 'USER_INPUT', content: 'Guardar checkpoint manual' }),
+    JSON.stringify({
+      step_index: 2,
+      type: 'PLANNER_RESPONSE',
+      tool_calls: [
+        { name: 'edit_file', args: { Path: JSON.stringify(path.join(fakeWs, 'src', 'never-auto-logged.js')) } },
+        { name: 'call_mcp_tool', args: { ToolName: 'obsidian_session', Arguments: JSON.stringify({ action: 'save', summary: 'Manual save' }) } },
+      ],
+    }),
+  ].join('\n') + '\n', 'utf8');
+  await runChild(path.join(pluginRes.pluginDir, 'scripts', 'stop-checkpoint-hook.js'), {
+    conversationId: 'ci-stop-manual',
+    terminationReason: 'NO_TOOL_CALL',
+    continuationActive: false,
+    workspacePaths: [fakeWs],
+    cwd: fakeWs,
+    transcriptPath: manualSaveTranscript,
+    lastUserInput: 'Guardar checkpoint manual',
+  });
+  assert.strictEqual(fs.readFileSync(autoSesFile, 'utf8').includes('never-auto-logged.js'), false, 'obsidian_session(action=save) must suppress duplicate auto-checkpoint');
+
+  // Security & single-source-of-truth invariants: no execSync in sync-engine, pack-plugin reuses plugin-installer
+  const syncEngineSrc = fs.readFileSync(path.join(repoRoot, 'src', 'sync-engine.js'), 'utf8');
+  assert.strictEqual(/\bexecSync\s*\(/.test(syncEngineSrc), false, 'src/sync-engine.js must not invoke shell-based execSync()');
+  const packPluginSrc = fs.readFileSync(path.join(repoRoot, 'scripts', 'pack-plugin.js'), 'utf8');
+  assert.ok(packPluginSrc.includes('plugin-installer.js') && packPluginSrc.includes('PLUGIN_RUNTIME_FILES') && packPluginSrc.includes('buildPluginHooksConfig'), 'scripts/pack-plugin.js must reuse plugin-installer single source of truth');
 
   // Home directory must NEVER produce a bogus project session or context snapshot
   const homeStopOut = await runChild(path.join(pluginRes.pluginDir, 'scripts', 'stop-checkpoint-hook.js'), {

@@ -13,7 +13,8 @@
 
 const fs = require('fs');
 
-const READ_TOOL_NAME_RE = /^(?:read_file|view_file|read_slices|mcp_agy-fast_fast_read_slices|skill_get|call_mcp_tool)$/i;
+const READ_TOOL_NAME_RE = /^(?:read_file|view_file|read_slices|mcp_agy-fast_fast_read_slices|obsidian_skill|obsidian_skill_get|skill_get|call_mcp_tool)$/i;
+const MCP_READ_SKILL_TOOL_RE = /^(?:obsidian_skill|obsidian_skill_get|skill_get|read_slices|fast_read_slices)$/i;
 const MCP_EDIT_TOOL_RE = /^(?:apply_edits|fast_apply_edits|edit_file|write_file)$/i;
 
 function emit(obj) {
@@ -97,15 +98,37 @@ function collectStringsFromArgs(args, out = []) {
   return out;
 }
 
+function extractSkillAction(toolCall, isCallMcp) {
+  if (!toolCall || !toolCall.args || typeof toolCall.args !== 'object') return '';
+  let source = toolCall.args;
+  if (isCallMcp) {
+    const rawArgs = source.Arguments ?? source.arguments;
+    if (typeof rawArgs === 'string') {
+      try {
+        const parsed = JSON.parse(unquoteJsonString(rawArgs));
+        if (parsed && typeof parsed === 'object') source = parsed;
+      } catch (e) {}
+    } else if (rawArgs && typeof rawArgs === 'object') {
+      source = rawArgs;
+    }
+  }
+  const act = source.action ?? source.Action;
+  return act ? unquoteJsonString(String(act)).toLowerCase() : '';
+}
+
 function matchToolCallAgainstSkills(toolCall, requiredSkills, readSet) {
   if (!toolCall || typeof toolCall !== 'object') return;
   const name = String(toolCall.name || '').trim();
   if (!READ_TOOL_NAME_RE.test(name)) return;
 
-  // For call_mcp_tool, only count skill_get / fast_read_slices
-  if (name.toLowerCase() === 'call_mcp_tool') {
+  const lowerName = name.toLowerCase();
+  // For call_mcp_tool, only count obsidian_skill(get) / obsidian_skill_get / skill_get / read_slices
+  if (lowerName === 'call_mcp_tool') {
     const tName = unquoteJsonString(toolCall.args && (toolCall.args.ToolName || toolCall.args.toolName || '')).toLowerCase();
-    if (tName !== 'skill_get' && tName !== 'read_slices' && tName !== 'fast_read_slices') return;
+    if (!MCP_READ_SKILL_TOOL_RE.test(tName)) return;
+    if (tName === 'obsidian_skill' && extractSkillAction(toolCall, true) === 'save') return;
+  } else if (lowerName === 'obsidian_skill') {
+    if (extractSkillAction(toolCall, false) === 'save') return;
   }
 
   // Guard against tiny 1-5 line partial peeks masquerading as full skill read

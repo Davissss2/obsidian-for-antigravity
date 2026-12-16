@@ -5,6 +5,23 @@ All notable changes to the **Obsidian for Antigravity** extension will be docume
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.14.3] - 2026-12-16
+
+### Fixed
+- **Consolidated `obsidian_skill` Recognition in Pre-Edit Skill Gate (`src/skill-gate-hook.js`)**:
+  - Updated `READ_TOOL_NAME_RE` and `call_mcp_tool` inspection to recognize `obsidian_skill` (`action: "get"`) and `obsidian_skill_get` while rejecting `action: "save"` so writing a skill never bypasses `enforceSkillRead`.
+- **Bounded Tail-Chunk Transcript Parsing & Accurate Lazy-MCP Detection in `Stop` Hook (`src/stop-checkpoint-hook.js`)**:
+  - Replaced full-file `fs.readFileSync()` of `transcript.jsonl` with a bounded 256 KB tail read from EOF to guarantee sub-50ms execution on multi-MB conversations.
+  - Detected lazy-mode edits routed through `call_mcp_tool` (`apply_edits` / `fast_apply_edits`) and restricted `manualSessionSaved` suppression to `obsidian_session` with `action: "save"` (read-only `list`/`last`/`recall` no longer skip auto-checkpoints).
+- **Zero-Shell Git User Detection (`src/sync-engine.js`)**:
+  - Replaced `execSync('git config --global user.name')` with `execFileSync('git', ['config', '--global', 'user.name'], { shell: false })`.
+
+### Improved
+- **Single Source of Truth for Plugin Packaging (`src/plugin-installer.js`, `scripts/pack-plugin.js`)**:
+  - Exported `PLUGIN_RUNTIME_FILES`, `UNIX_EXEC_SCRIPTS`, `buildPluginManifest`, `buildPluginMcpConfig`, and `buildPluginHooksConfig` from `src/plugin-installer.js` and reused them in `scripts/pack-plugin.js`, eliminating manifest/hook drift and stale version fallbacks.
+- **Repository Engineering Workflow (`.agents/rules/project-workflow.md`, `.agents/skills/obsi-change`, `.agents/skills/obsi-release`)**:
+  - Added a lean always-on engineering protocol plus on-demand change coupling and release runbook skills, backed by new regression assertions in `test/verify.test.js`.
+
 ## [1.14.2] - 2026-12-16
 
 ### Improved

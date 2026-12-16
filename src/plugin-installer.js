@@ -96,79 +96,42 @@ function deduplicateLooseGlobalArtifacts(configDir) {
   return cleaned;
 }
 
-function installAntigravityPlugin(targetVaultPath = null, options = {}) {
-  const configDir = skillInstaller.getGlobalConfigDir();
-  const pluginDir = getPluginDir();
-  const scriptsDir = path.join(pluginDir, 'scripts');
-  const rulesDir = path.join(pluginDir, 'rules');
-  const assetsDir = path.join(pluginDir, 'assets');
-  const skillDir = path.join(pluginDir, 'skills', PLUGIN_ID);
+const PLUGIN_RUNTIME_FILES = [
+  ['obsidian-runner.js', 'obsidian.js'],
+  ['version.js', 'version.js'],
+  ['ki-bridge.js', 'ki-bridge.js'],
+  ['vault-hygiene.js', 'vault-hygiene.js'],
+  ['mcp-app-ui.js', 'mcp-app-ui.js'],
+  ['mcp-server.js', 'mcp-server.js'],
+  ['session-start-hook.js', 'session-start-hook.js'],
+  ['intent-trigger-hook.js', 'intent-trigger-hook.js'],
+  ['skill-gate-hook.js', 'skill-gate-hook.js'],
+  ['stop-checkpoint-hook.js', 'stop-checkpoint-hook.js'],
+  ['project-context-fast.js', 'project-context-fast.js'],
+  ['workspace-router.js', 'workspace-router.js'],
+  ['sync-engine.js', 'sync-engine.js'],
+  ['skill-installer.js', 'skill-installer.js'],
+  ['vault-detector.js', 'vault-detector.js'],
+  ['tools-engine.js', 'tools-engine.js'],
+  ['plugin-installer.js', 'plugin-installer.js'],
+];
 
-  for (const dir of [configDir, pluginDir, scriptsDir, rulesDir, assetsDir, skillDir]) {
-    if (!fs.existsSync(dir)) {
-      fs.mkdirSync(dir, { recursive: true });
-    }
-  }
+const UNIX_EXEC_SCRIPTS = new Set([
+  'obsidian.js',
+  'mcp-server.js',
+  'session-start-hook.js',
+  'intent-trigger-hook.js',
+  'skill-gate-hook.js',
+  'stop-checkpoint-hook.js',
+]);
 
-  // Resolve or auto-provision vault
-  const vault = options.autoCreateVault !== false
-    ? ensureOrCreateDefaultVault(targetVaultPath)
-    : getActiveOrConfiguredVault(targetVaultPath);
-  const vaultPath = vault ? vault.path : (targetVaultPath || '');
-  const normalizedVaultPath = (vaultPath || '').replace(/\\/g, '/');
-
-  // 1. Copy self-contained runtime scripts into plugin/scripts/
-  const filesToCopy = [
-    ['obsidian-runner.js', 'obsidian.js'],
-    ['version.js', 'version.js'],
-    ['ki-bridge.js', 'ki-bridge.js'],
-    ['vault-hygiene.js', 'vault-hygiene.js'],
-    ['mcp-app-ui.js', 'mcp-app-ui.js'],
-    ['mcp-server.js', 'mcp-server.js'],
-    ['session-start-hook.js', 'session-start-hook.js'],
-    ['intent-trigger-hook.js', 'intent-trigger-hook.js'],
-    ['skill-gate-hook.js', 'skill-gate-hook.js'],
-    ['stop-checkpoint-hook.js', 'stop-checkpoint-hook.js'],
-    ['project-context-fast.js', 'project-context-fast.js'],
-    ['workspace-router.js', 'workspace-router.js'],
-    ['sync-engine.js', 'sync-engine.js'],
-    ['skill-installer.js', 'skill-installer.js'],
-    ['vault-detector.js', 'vault-detector.js'],
-    ['tools-engine.js', 'tools-engine.js'],
-    ['plugin-installer.js', 'plugin-installer.js'],
-  ];
-
-  for (const [srcName, destName] of filesToCopy) {
-    const srcPath = path.join(__dirname, srcName);
-    const destPath = path.join(scriptsDir, destName);
-    if (fs.existsSync(srcPath)) {
-      fs.copyFileSync(srcPath, destPath);
-      if (process.platform !== 'win32' && (destName === 'obsidian.js' || destName === 'mcp-server.js' || destName === 'session-start-hook.js' || destName === 'intent-trigger-hook.js' || destName === 'skill-gate-hook.js' || destName === 'stop-checkpoint-hook.js')) {
-        try { fs.chmodSync(destPath, 0o755); } catch (e) {}
-      }
-    }
-  }
-
-  // 1b. Copy crisp vector plugin logo into assets/logo.svg (rendered in Antigravity App 2.0 sidebar & Plugins UI)
-  const logoCandidates = [
-    path.join(__dirname, '..', 'media', 'icon.svg'),
-    path.join(__dirname, '..', 'assets', 'logo.svg'),
-  ];
-  const destLogo = path.join(assetsDir, 'logo.svg');
-  let hasLogo = false;
-  for (const srcLogo of logoCandidates) {
-    if (fs.existsSync(srcLogo)) {
-      fs.copyFileSync(srcLogo, destLogo);
-      hasLogo = true;
-      break;
-    }
-  }
-
-  // 2. Write plugin.json manifest
-  const pluginManifest = {
+function buildPluginManifest(opts = {}) {
+  const version = opts.version || PLUGIN_VERSION;
+  const hasLogo = opts.hasLogo !== false;
+  return {
     name: PLUGIN_ID,
     displayName: 'Obsidian Brain',
-    version: PLUGIN_VERSION,
+    version,
     description: 'Obsidian Second Brain, Native Antigravity 2.0 MCP App UI, Multi-Surface KI Bridge, Graph Recall, Vault Hygiene & Scoped Skill/MCP Router.',
     ...(hasLogo ? { logo: 'assets/logo.svg' } : {}),
     suggestedPrompts: [
@@ -176,32 +139,30 @@ function installAntigravityPlugin(targetVaultPath = null, options = {}) {
       'Audit my Obsidian vault hygiene for duplicate memories or broken references',
       'Show project context, antipatterns, and recent sessions for this workspace',
     ],
-    author: {
+    author: opts.author || {
       name: 'Davissss2',
       url: 'https://github.com/Davissss2',
     },
-    repository: 'https://github.com/Davissss2/obsidian-for-antigravity',
-    homepage: 'https://github.com/Davissss2/obsidian-for-antigravity#readme',
+    repository: opts.repository || 'https://github.com/Davissss2/obsidian-for-antigravity',
+    homepage: opts.homepage || 'https://github.com/Davissss2/obsidian-for-antigravity#readme',
   };
-  fs.writeFileSync(path.join(pluginDir, 'plugin.json'), JSON.stringify(pluginManifest, null, 2), 'utf8');
+}
 
-  // 3. Write plugin mcp_config.json (auto-launched in Antigravity App, IDE & CLI)
-  const mcpServerScript = path.join(scriptsDir, 'mcp-server.js').replace(/\\/g, '/');
-  const pluginMcpConfig = {
+function buildPluginMcpConfig(opts = {}) {
+  const mcpServerScript = opts.mcpServerScript || './scripts/mcp-server.js';
+  return {
     mcpServers: {
       [PLUGIN_ID]: {
         command: 'node',
         args: [mcpServerScript],
-        env: {
-          OBSIDIAN_VAULT_PATH: normalizedVaultPath,
-        },
+        env: opts.env || {},
       },
     },
   };
-  fs.writeFileSync(path.join(pluginDir, 'mcp_config.json'), JSON.stringify(pluginMcpConfig, null, 2), 'utf8');
+}
 
-  // 4. Write plugin hooks.json (portable relative commands per Antigravity plugin hook spec)
-  const hooksConfig = {
+function buildPluginHooksConfig() {
+  return {
     'obsidian-session-context': {
       SessionStart: [
         {
@@ -244,6 +205,72 @@ function installAntigravityPlugin(targetVaultPath = null, options = {}) {
       ],
     },
   };
+}
+
+function installAntigravityPlugin(targetVaultPath = null, options = {}) {
+  const configDir = skillInstaller.getGlobalConfigDir();
+  const pluginDir = getPluginDir();
+  const scriptsDir = path.join(pluginDir, 'scripts');
+  const rulesDir = path.join(pluginDir, 'rules');
+  const assetsDir = path.join(pluginDir, 'assets');
+  const skillDir = path.join(pluginDir, 'skills', PLUGIN_ID);
+
+  for (const dir of [configDir, pluginDir, scriptsDir, rulesDir, assetsDir, skillDir]) {
+    if (!fs.existsSync(dir)) {
+      fs.mkdirSync(dir, { recursive: true });
+    }
+  }
+
+  // Resolve or auto-provision vault
+  const vault = options.autoCreateVault !== false
+    ? ensureOrCreateDefaultVault(targetVaultPath)
+    : getActiveOrConfiguredVault(targetVaultPath);
+  const vaultPath = vault ? vault.path : (targetVaultPath || '');
+  const normalizedVaultPath = (vaultPath || '').replace(/\\/g, '/');
+
+  // 1. Copy self-contained runtime scripts into plugin/scripts/
+  for (const [srcName, destName] of PLUGIN_RUNTIME_FILES) {
+    const srcPath = path.join(__dirname, srcName);
+    const destPath = path.join(scriptsDir, destName);
+    if (fs.existsSync(srcPath)) {
+      fs.copyFileSync(srcPath, destPath);
+      if (process.platform !== 'win32' && UNIX_EXEC_SCRIPTS.has(destName)) {
+        try { fs.chmodSync(destPath, 0o755); } catch (e) {}
+      }
+    }
+  }
+
+  // 1b. Copy crisp vector plugin logo into assets/logo.svg (rendered in Antigravity App 2.0 sidebar & Plugins UI)
+  const logoCandidates = [
+    path.join(__dirname, '..', 'media', 'icon.svg'),
+    path.join(__dirname, '..', 'assets', 'logo.svg'),
+  ];
+  const destLogo = path.join(assetsDir, 'logo.svg');
+  let hasLogo = false;
+  for (const srcLogo of logoCandidates) {
+    if (fs.existsSync(srcLogo)) {
+      fs.copyFileSync(srcLogo, destLogo);
+      hasLogo = true;
+      break;
+    }
+  }
+
+  // 2. Write plugin.json manifest
+  const pluginManifest = buildPluginManifest({ version: PLUGIN_VERSION, hasLogo });
+  fs.writeFileSync(path.join(pluginDir, 'plugin.json'), JSON.stringify(pluginManifest, null, 2), 'utf8');
+
+  // 3. Write plugin mcp_config.json (auto-launched in Antigravity App, IDE & CLI)
+  const mcpServerScript = path.join(scriptsDir, 'mcp-server.js').replace(/\\/g, '/');
+  const pluginMcpConfig = buildPluginMcpConfig({
+    mcpServerScript,
+    env: {
+      OBSIDIAN_VAULT_PATH: normalizedVaultPath,
+    },
+  });
+  fs.writeFileSync(path.join(pluginDir, 'mcp_config.json'), JSON.stringify(pluginMcpConfig, null, 2), 'utf8');
+
+  // 4. Write plugin hooks.json (portable relative commands per Antigravity plugin hook spec)
+  const hooksConfig = buildPluginHooksConfig();
   fs.writeFileSync(path.join(pluginDir, 'hooks.json'), JSON.stringify(hooksConfig, null, 2), 'utf8');
 
   // 5. Write on-demand SKILL.md inside plugin
@@ -297,6 +324,11 @@ function uninstallAntigravityPlugin() {
 module.exports = {
   PLUGIN_ID,
   PLUGIN_VERSION,
+  PLUGIN_RUNTIME_FILES,
+  UNIX_EXEC_SCRIPTS,
+  buildPluginManifest,
+  buildPluginMcpConfig,
+  buildPluginHooksConfig,
   getPluginDir,
   isPluginInstalled,
   getPluginStatus,

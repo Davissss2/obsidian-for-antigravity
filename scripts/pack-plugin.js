@@ -11,7 +11,8 @@ const { execFileSync } = require('child_process');
 
 const repoRoot = path.resolve(__dirname, '..');
 const pkg = JSON.parse(fs.readFileSync(path.join(repoRoot, 'package.json'), 'utf8'));
-const version = pkg.version || '1.9.3';
+const pluginInstaller = require(path.join(repoRoot, 'src', 'plugin-installer.js'));
+const version = pkg.version || pluginInstaller.PLUGIN_VERSION;
 
 const outZip = path.join(repoRoot, `antigravity-obsidian-plugin-${version}.zip`);
 const stageRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'obsi-pack-'));
@@ -25,105 +26,31 @@ for (const d of [bundleDir, scriptsDir, rulesDir, assetsDir, skillDir]) {
   fs.mkdirSync(d, { recursive: true });
 }
 
-const filesToCopy = [
-  ['obsidian-runner.js', 'obsidian.js'],
-  ['version.js', 'version.js'],
-  ['ki-bridge.js', 'ki-bridge.js'],
-  ['vault-hygiene.js', 'vault-hygiene.js'],
-  ['mcp-app-ui.js', 'mcp-app-ui.js'],
-  ['mcp-server.js', 'mcp-server.js'],
-  ['session-start-hook.js', 'session-start-hook.js'],
-  ['intent-trigger-hook.js', 'intent-trigger-hook.js'],
-  ['skill-gate-hook.js', 'skill-gate-hook.js'],
-  ['stop-checkpoint-hook.js', 'stop-checkpoint-hook.js'],
-  ['project-context-fast.js', 'project-context-fast.js'],
-  ['workspace-router.js', 'workspace-router.js'],
-  ['sync-engine.js', 'sync-engine.js'],
-  ['skill-installer.js', 'skill-installer.js'],
-  ['vault-detector.js', 'vault-detector.js'],
-  ['tools-engine.js', 'tools-engine.js'],
-  ['plugin-installer.js', 'plugin-installer.js'],
-];
-
-for (const [srcName, destName] of filesToCopy) {
+for (const [srcName, destName] of pluginInstaller.PLUGIN_RUNTIME_FILES) {
   const src = path.join(repoRoot, 'src', srcName);
   if (fs.existsSync(src)) fs.copyFileSync(src, path.join(scriptsDir, destName));
 }
 fs.copyFileSync(path.join(repoRoot, 'install-plugin.js'), path.join(bundleDir, 'install-plugin.js'));
 const srcLogo = path.join(repoRoot, 'media', 'icon.svg');
-if (fs.existsSync(srcLogo)) {
+const hasLogo = fs.existsSync(srcLogo);
+if (hasLogo) {
   fs.copyFileSync(srcLogo, path.join(assetsDir, 'logo.svg'));
 }
 
-fs.writeFileSync(path.join(bundleDir, 'plugin.json'), JSON.stringify({
-  name: 'antigravity-obsidian',
-  displayName: 'Obsidian Brain',
+fs.writeFileSync(path.join(bundleDir, 'plugin.json'), JSON.stringify(pluginInstaller.buildPluginManifest({
   version,
-  logo: 'assets/logo.svg',
-  description: 'Obsidian Second Brain, Native Antigravity 2.0 MCP App UI, Multi-Surface KI Bridge, Graph Recall, Vault Hygiene & Scoped Skill/MCP Router.',
-  suggestedPrompts: [
-    'Open Obsidian Brain to inspect my knowledge graph and project memories',
-    'Audit my Obsidian vault hygiene for duplicate memories or broken references',
-    'Show project context, antipatterns, and recent sessions for this workspace',
-  ],
+  hasLogo,
   author: pkg.author,
-  repository: pkg.repository && pkg.repository.url ? pkg.repository.url : 'https://github.com/Davissss2/obsidian-for-antigravity',
+  repository: pkg.repository && pkg.repository.url ? pkg.repository.url : undefined,
   homepage: pkg.homepage,
-}, null, 2), 'utf8');
+}), null, 2), 'utf8');
 
-fs.writeFileSync(path.join(bundleDir, 'mcp_config.json'), JSON.stringify({
-  mcpServers: {
-    'antigravity-obsidian': {
-      command: 'node',
-      args: ['./scripts/mcp-server.js'],
-      env: {},
-    },
-  },
-}, null, 2), 'utf8');
+fs.writeFileSync(path.join(bundleDir, 'mcp_config.json'), JSON.stringify(pluginInstaller.buildPluginMcpConfig({
+  mcpServerScript: './scripts/mcp-server.js',
+  env: {},
+}), null, 2), 'utf8');
 
-fs.writeFileSync(path.join(bundleDir, 'hooks.json'), JSON.stringify({
-  'obsidian-session-context': {
-    SessionStart: [
-      {
-        type: 'command',
-        command: 'node ./scripts/session-start-hook.js',
-        timeout: 5,
-      },
-    ],
-  },
-  'obsidian-intent-triggers': {
-    PreInvocation: [
-      {
-        type: 'command',
-        command: 'node ./scripts/intent-trigger-hook.js',
-        timeout: 3,
-      },
-    ],
-  },
-  'obsidian-skill-gate': {
-    PreToolUse: [
-      {
-        matcher: 'edit_file|write_file|replace_file_content|multi_replace_file_content|mcp_agy-fast_fast_apply_edits|call_mcp_tool',
-        hooks: [
-          {
-            type: 'command',
-            command: 'node ./scripts/skill-gate-hook.js',
-            timeout: 3,
-          },
-        ],
-      },
-    ],
-  },
-  'obsidian-stop-checkpoint': {
-    Stop: [
-      {
-        type: 'command',
-        command: 'node ./scripts/stop-checkpoint-hook.js',
-        timeout: 4,
-      },
-    ],
-  },
-}, null, 2), 'utf8');
+fs.writeFileSync(path.join(bundleDir, 'hooks.json'), JSON.stringify(pluginInstaller.buildPluginHooksConfig(), null, 2), 'utf8');
 
 const skillInstaller = require(path.join(repoRoot, 'src', 'skill-installer.js'));
 fs.writeFileSync(path.join(rulesDir, 'AGENTS.md'), skillInstaller.buildCompactBrainRule({

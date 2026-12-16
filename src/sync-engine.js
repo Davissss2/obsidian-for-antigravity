@@ -925,8 +925,8 @@ function resolveUserName(vaultPath, explicitUserName) {
   }
   // Try git user name
   try {
-    const { execSync } = require('child_process');
-    const gitUser = execSync('git config --global user.name', { encoding: 'utf8', timeout: 1000 }).trim();
+    const { execFileSync } = require('child_process');
+    const gitUser = execFileSync('git', ['config', '--global', 'user.name'], { encoding: 'utf8', timeout: 1000, shell: false }).trim();
     if (gitUser) return gitUser;
   } catch (e) {}
   // Fallback to system environment user
