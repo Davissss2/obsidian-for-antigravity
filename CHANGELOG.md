@@ -5,6 +5,13 @@ All notable changes to the **Obsidian for Antigravity** extension will be docume
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.14.6] - 2026-12-22
+
+### Fixed
+- **Skip Transient Async-Wait Turns in `Stop` Auto-Checkpoint (`src/stop-checkpoint-hook.js`)**:
+  - Filtered transient background-task pause replies (e.g. `⏳ Ejecutando...`, `Waiting...`, `Building...`) so `Stop` never writes premature progress lines into `03_Sesiones/` and avoids throttling the real completion checkpoint.
+  - Added short approval prompts (`arranca`, `apruebo`, `vale mejoralo`, `si mejoralo`) to `VAGUE_PROMPT_RE` so auto-checkpoints prefer meaningful agent summaries.
+
 ## [1.14.5] - 2026-12-22
 
 ### Improved

@@ -620,6 +620,32 @@ async function main() {
   });
   assert.strictEqual(fs.readFileSync(autoSesFile, 'utf8').includes('never-auto-logged.js'), false, 'obsidian_session(action=save) must suppress duplicate auto-checkpoint');
 
+  // Transient async-wait pause messages ("⏳ Ejecutando...") MUST NOT be logged as session milestones
+  const waitTranscript = path.join(tmpRoot, 'wait-transcript.jsonl');
+  fs.writeFileSync(waitTranscript, [
+    JSON.stringify({ step_index: 1, type: 'USER_INPUT', content: 'arranca' }),
+    JSON.stringify({
+      step_index: 2,
+      type: 'PLANNER_RESPONSE',
+      tool_calls: [{ name: 'edit_file', args: { Path: JSON.stringify(path.join(fakeWs, 'src', 'transient-wait-edit.js')) } }],
+    }),
+    JSON.stringify({
+      step_index: 3,
+      type: 'PLANNER_RESPONSE',
+      content: '⏳ Ejecutando suite, empaquetando y subiendo a origin/main...',
+    }),
+  ].join('\n') + '\n', 'utf8');
+  await runChild(path.join(pluginRes.pluginDir, 'scripts', 'stop-checkpoint-hook.js'), {
+    conversationId: 'ci-stop-wait',
+    terminationReason: 'NO_TOOL_CALL',
+    continuationActive: false,
+    workspacePaths: [fakeWs],
+    cwd: fakeWs,
+    transcriptPath: waitTranscript,
+    lastUserInput: 'arranca',
+  });
+  assert.strictEqual(fs.readFileSync(autoSesFile, 'utf8').includes('transient-wait-edit.js'), false, 'Stop hook must skip transient async-wait status turns until final reply');
+
   // Security & single-source-of-truth invariants: no execSync in sync-engine, pack-plugin reuses plugin-installer
   const syncEngineSrc = fs.readFileSync(path.join(repoRoot, 'src', 'sync-engine.js'), 'utf8');
   assert.strictEqual(/\bexecSync\s*\(/.test(syncEngineSrc), false, 'src/sync-engine.js must not invoke shell-based execSync()');

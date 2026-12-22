@@ -17,8 +17,9 @@ const EDIT_TOOL_RE = /^(?:edit_file|write_file|replace_file_content|multi_replac
 const MCP_EDIT_TOOL_RE = /^(?:apply_edits|fast_apply_edits|edit_file|write_file)$/i;
 const MAX_TRANSCRIPT_TAIL_BYTES = 256 * 1024;
 const MIN_CHECKPOINT_INTERVAL_MS = 10 * 60 * 1000;
-const VAGUE_PROMPT_RE = /^(?:vale|ok|si|hazlo|arregla(?:lo)?|mejora(?:lo)?|sigue|dale|aplica(?:lo)?|continua|perfecto|genial|listo|adelante|go|yes|do it|fix it|continue|proceed|y eso|arreglalo y mejoralo|hazlo ahora|porfa|gracias)[\s.,!?¡¿]*$/i;
+const VAGUE_PROMPT_RE = /^(?:vale|ok|si|hazlo|arregla(?:lo)?|mejora(?:lo)?|sigue|dale|aplica(?:lo)?|continua|perfecto|genial|listo|adelante|arranca|apruebo|go|yes|do it|fix it|continue|proceed|y eso|arreglalo y mejoralo|vale mejoralo|si mejoralo|hazlo ahora|porfa|gracias)[\s.,!?¡¿]*$/i;
 const FILLER_REPLY_RE = /^(?:listo|hecho|perfecto|claro|ok|vale|genial|entendido|done|sure|all set|cambios aplicados|actualizado)[.,!:\s]*$/i;
+const WAIT_STATUS_RE = /^(?:[⏳⌛🔄🚀🕒]\s*|(?:esperando|ejecutando|empaquetando|subiendo|compilando|instalando|construyendo|desplegando|procesando|verificando|waiting|running|building|deploying|packaging|pushing|installing|checking|loading)\b)/i;
 
 function readGitBranchFast(wsRoot) {
   if (!wsRoot) return '';
@@ -114,16 +115,28 @@ function extractEditedFilesFromCall(tc, filesSet, wsRoot, vaultPath) {
   }
 }
 
+function isTransientWaitEntry(ent) {
+  const raw = typeof ent.content === 'string'
+    ? ent.content
+    : (typeof ent.response === 'string' ? ent.response : '');
+  const trimmed = raw.trim();
+  if (!trimmed) return false;
+  const nonEmptyLines = trimmed.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+  if (nonEmptyLines.length > 2) return false;
+  return nonEmptyLines.every((l) => WAIT_STATUS_RE.test(l) || /\.\.\.$/.test(l) && l.length <= 120 && WAIT_STATUS_RE.test(l.replace(/^[^a-zA-Z0-9áéíóúñÁÉÍÓÚÑ⏳⌛🔄🚀🕒]+/, '')));
+}
+
 function extractAgentSummaryFromEntry(ent, trimFn) {
   const raw = typeof ent.content === 'string'
     ? ent.content
     : (typeof ent.response === 'string' ? ent.response : '');
   if (!raw || raw.trim().length < 12) return '';
+  if (isTransientWaitEntry(ent)) return '';
   const lines = raw.split(/\r?\n/)
     .map((l) => l.trim())
     .filter((l) => l && !l.startsWith('```') && !l.startsWith('|') && !/^#{1,4}\s/.test(l))
     .map((l) => l.replace(/^[-*•>\d.)\s]+/, '').replace(/\[([^\]]+)\]\([^)]+\)/g, '$1').replace(/[`*]/g, '').trim())
-    .filter((l) => l.length >= 16 && !/^\{/.test(l) && !FILLER_REPLY_RE.test(l));
+    .filter((l) => l.length >= 16 && !/^\{/.test(l) && !FILLER_REPLY_RE.test(l) && !WAIT_STATUS_RE.test(l));
   if (lines.length === 0) return '';
   return trimFn(lines[0], 105);
 }
@@ -198,7 +211,7 @@ function readTranscriptTail(transcriptPath, maxBytes = MAX_TRANSCRIPT_TAIL_BYTES
 }
 
 function analyzeLatestTurn(transcriptPath, lastStepIdx, wsRoot, vaultPath, trimFn) {
-  const result = { editedFiles: [], manualSessionSaved: false, maxStepIdx: lastStepIdx || 0, agentSummary: '' };
+  const result = { editedFiles: [], manualSessionSaved: false, maxStepIdx: lastStepIdx || 0, agentSummary: '', isTransientWait: false };
   if (!transcriptPath || !fs.existsSync(transcriptPath)) return result;
 
   try {
@@ -244,8 +257,13 @@ function analyzeLatestTurn(transcriptPath, lastStepIdx, wsRoot, vaultPath, trimF
       }
 
       if (ent.type === 'PLANNER_RESPONSE' && (!ent.tool_calls || ent.tool_calls.length === 0)) {
-        const candidate = extractAgentSummaryFromEntry(ent, trimFn);
-        if (candidate) result.agentSummary = candidate;
+        if (isTransientWaitEntry(ent)) {
+          result.isTransientWait = true;
+        } else {
+          result.isTransientWait = false;
+          const candidate = extractAgentSummaryFromEntry(ent, trimFn);
+          if (candidate) result.agentSummary = candidate;
+        }
       }
     }
 
@@ -386,8 +404,8 @@ async function main() {
     const state = workspaceRouter.loadHookState(convId);
     const turn = analyzeLatestTurn(payload.transcriptPath, state.lastCheckpointStepIdx || 0, projInfo.wsRoot, vaultPath, fastCtx.trimWordBoundary);
 
-    // Zero-spam gate: only record if workspace files were edited and no manual session save occurred
-    if (turn.manualSessionSaved || turn.editedFiles.length === 0) {
+    // Zero-spam gate: only record if workspace files were edited, turn is not a transient async-wait pause, and no manual session save occurred
+    if (turn.manualSessionSaved || turn.isTransientWait || turn.editedFiles.length === 0) {
       emit({});
       return;
     }

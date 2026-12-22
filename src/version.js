@@ -1,7 +1,7 @@
 const fs = require('fs');
 const path = require('path');
 
-const FALLBACK_VERSION = '1.14.5';
+const FALLBACK_VERSION = '1.14.6';
 
 function resolveVersion() {
   const candidates = [
