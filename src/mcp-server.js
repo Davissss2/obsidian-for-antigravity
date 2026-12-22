@@ -103,12 +103,13 @@ const TOOLS = [
   },
   {
     name: 'obsidian_peek',
-    description: 'Read a vault note: compact summary+fix (mode=peek) or paginated raw content (mode=full).',
+    description: 'Read a vault note: compact summary+fix (mode=peek), targeted heading (section), or paginated raw content (mode=full).',
     inputSchema: {
       type: 'object',
       properties: {
         noteName: { type: 'string' },
         mode: { type: 'string', enum: ['peek', 'full'] },
+        section: { type: 'string' },
         maxChars: { type: 'number' },
         offset: { type: 'number' },
       },
@@ -151,12 +152,16 @@ const TOOLS = [
   },
   {
     name: 'obsidian_skill',
-    description: 'Read (action=get) or create/update (action=save) a procedural skill (global or project).',
+    description: 'Read (action=get, token-bounded; pass section/offset/full for long skills) or save (action=save) a procedural skill.',
     inputSchema: {
       type: 'object',
       properties: {
         action: { type: 'string', enum: ['get', 'save'] },
         skill_name: { type: 'string' },
+        section: { type: 'string' },
+        maxChars: { type: 'number' },
+        offset: { type: 'number' },
+        full: { type: 'boolean' },
         content: { type: 'string' },
         description: { type: 'string' },
         scope: { type: 'string', enum: ['global', 'project'] },
@@ -663,6 +668,21 @@ async function executeTool(name, args = {}) {
       }
 
       case 'obsidian_peek': {
+        if (args.section) {
+          const result = syncEngine.peekMemory(vaultPath, args.noteName || args.noteNameOrPath, {
+            section: args.section,
+            maxChars: args.maxChars,
+          });
+          if (result.error) {
+            return { isError: true, content: [{ type: 'text', text: result.error }] };
+          }
+          return {
+            content: [{
+              type: 'text',
+              text: `# ${result.title} [${result.section || result.category.toUpperCase()}]\n\n${result.solution}`,
+            }],
+          };
+        }
         if (args.mode === 'full' || args.maxChars !== undefined || args.offset !== undefined) {
           return executeTool('obsidian_read_note', {
             noteNameOrPath: args.noteName || args.noteNameOrPath,
@@ -1069,7 +1089,12 @@ async function executeTool(name, args = {}) {
       case 'obsidian_skill_get': {
         const sName = args.skill_name || args.skillName || args.name;
         const ws = resolveEffectiveWorkspace(args);
-        const result = syncEngine.getSkill(vaultPath, sName, ws);
+        const result = syncEngine.getSkill(vaultPath, sName, ws, {
+          section: args.section,
+          maxChars: args.maxChars,
+          offset: args.offset,
+          full: args.full,
+        });
         if (result.isError) {
           return { isError: true, content: [{ type: 'text', text: result.error }] };
         }

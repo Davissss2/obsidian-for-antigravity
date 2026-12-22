@@ -145,7 +145,8 @@ async function main() {
                   : (m.snippet ? fastCtx.trimWordBoundary(m.snippet, 115) : ''));
             if (m.kind === 'skill') {
               const sName = m.skillName || m.title;
-              skillItems.push(`"${sName}" -> obsidian_skill(action="get", skill_name="${sName}")${detail ? ` (${detail})` : ''}`);
+              const secArg = m.suggestedSection ? `, section="${m.suggestedSection}"` : '';
+              skillItems.push(`"${sName}" -> obsidian_skill(action="get", skill_name="${sName}"${secArg})${detail ? ` (${detail})` : ''}`);
             } else {
               const viaTag = m.viaGraph ? ` [via [[${m.viaGraph}]]]` : '';
               memItems.push(`[[${m.title}]]${viaTag}${detail ? `: ${detail}` : ''}`);

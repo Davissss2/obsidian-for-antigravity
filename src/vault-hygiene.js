@@ -203,6 +203,29 @@ function consolidateVault(vaultPath, ctx, options = {}) {
     }
   }
 
+  // 4b. Bloated skills audit (>25 KB in 01_Skills/ wastes context tokens when loaded whole)
+  const skillBloatBytes = Number(options.skillBloatBytes) || (25 * 1024);
+  const bloatedSkills = [];
+  const skillsDir = path.join(vaultPath, '01_Skills');
+  if (fs.existsSync(skillsDir)) {
+    try {
+      for (const f of fs.readdirSync(skillsDir)) {
+        if (!f.endsWith('.md') || f.startsWith('00')) continue;
+        const fp = path.join(skillsDir, f);
+        const st = fs.statSync(fp);
+        if (st.size >= skillBloatBytes) {
+          bloatedSkills.push({
+            name: f.replace(/\.md$/, ''),
+            relPath: `01_Skills/${f}`,
+            sizeKB: Math.round((st.size / 1024) * 10) / 10,
+            approxTokens: Math.round(st.size / 4),
+          });
+        }
+      }
+      bloatedSkills.sort((a, b) => b.sizeKB - a.sizeKB);
+    } catch (e) {}
+  }
+
   // 5. Optional safe archive (never hard-delete)
   const archived = [];
   if (archiveDuplicates && toArchive.size > 0) {
@@ -234,6 +257,7 @@ function consolidateVault(vaultPath, ctx, options = {}) {
     brokenRefs,
     staleOrphans,
     nativeKiOverlaps,
+    bloatedSkills,
     archived,
   };
 }

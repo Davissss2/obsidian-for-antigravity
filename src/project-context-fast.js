@@ -948,9 +948,12 @@ function recallMemoriesFast(vaultPath, queryText, options = {}) {
       }
     }
 
+    const hasCredsSignal = isSkill && /\b(?:credencial|ssh|password|contrasena|acceso|backoffice|serv\d+|usuario\s+ssh|ip\s*:)\b/i.test(d.combined);
     scored.push({
       kind: d.m._kind || 'memory',
       skillName: isSkill ? (d.m.skillName || d.m.title) : undefined,
+      suggestedSection: (isSkill && hasOperationalIntent && hasCredsSignal) ? 'Credenciales' : undefined,
+      _exactSkill: isExactSkillName,
       title: d.m.title,
       project: d.m.project || '',
       takeaway: d.m.takeaway || '',
@@ -964,6 +967,18 @@ function recallMemoriesFast(vaultPath, queryText, options = {}) {
 
   // 1-hop [[wikilink]] graph expansion when we have a strong seed and spare slots
   scored.sort((a, b) => b.score - a.score);
+  // If top hit is an exact skill-name match (e.g. "beta"), prune weak non-exact secondary noise (<55% score)
+  if (scored.length > 1 && scored[0].kind === 'skill' && scored[0]._exactSkill) {
+    const topScore = scored[0].score;
+    const pruned = [scored[0]];
+    for (let i = 1; i < scored.length; i++) {
+      if (scored[i]._exactSkill || scored[i].score >= topScore * 0.55) {
+        pruned.push(scored[i]);
+      }
+    }
+    scored.length = 0;
+    scored.push(...pruned);
+  }
   if (scored.length > 0 && scored.length < limit) {
     const scoredTitles = new Set(scored.map((s) => s.title.toLowerCase()));
     const byTitle = new Map();
@@ -1009,7 +1024,7 @@ function recallMemoriesFast(vaultPath, queryText, options = {}) {
   }
 
   scored.sort((a, b) => b.score - a.score);
-  return scored.slice(0, limit).map(({ links, ...rest }) => rest);
+  return scored.slice(0, limit).map(({ links, _exactSkill, ...rest }) => rest);
 }
 
 function cleanLegacySessionHeading(rawHeading, hasFilesSuffix = false) {

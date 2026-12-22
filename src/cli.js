@@ -747,6 +747,8 @@ async function main() {
           brokenRefs: hygieneSummary.brokenRefs.length,
           staleOrphans: hygieneSummary.staleOrphans.length,
           nativeKiOverlaps: hygieneSummary.nativeKiOverlaps.length,
+          bloatedSkills: Array.isArray(hygieneSummary.bloatedSkills) ? hygieneSummary.bloatedSkills.length : 0,
+          bloatedSkillsTop: Array.isArray(hygieneSummary.bloatedSkills) ? hygieneSummary.bloatedSkills.slice(0, 5) : [],
         } : null,
         registeredHooks,
         driftedScripts,

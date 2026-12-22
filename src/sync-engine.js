@@ -410,76 +410,181 @@ function updateBoundedMemory(vaultPath, target, operation, content) {
   };
 }
 
-function getSkill(vaultPath, skillName, workspaceRoot = null) {
+function listMarkdownSections(raw) {
+  const cleaned = String(raw || '')
+    .replace(/^---[\s\S]*?---\r?\n?/, '')
+    .replace(/---[\s\S]*?\*(?:Conexiones del Grafo|Graph Connections):\*[\s\S]*$/i, '');
+  const out = [];
+  const seen = new Set();
+  for (const m of cleaned.matchAll(/^##\s+([^\r\n]+)/gm)) {
+    const heading = m[1].replace(/[#*`]/g, '').trim();
+    const key = heading.toLowerCase();
+    if (heading && !seen.has(key)) {
+      seen.add(key);
+      out.push(heading);
+    }
+  }
+  return out;
+}
+
+function extractMarkdownSection(raw, sectionQuery) {
+  if (!raw || !sectionQuery || !String(sectionQuery).trim()) return null;
+  const norm = (s) => String(s || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+  const qNorm = norm(sectionQuery).trim();
+  const qTerms = qNorm.split(/\s+/).filter((t) => t.length >= 2);
+  const body = String(raw)
+    .replace(/^---[\s\S]*?---\r?\n?/, '')
+    .replace(/---[\s\S]*?\*(?:Conexiones del Grafo|Graph Connections):\*[\s\S]*$/i, '');
+
+  const lines = body.split(/\r?\n/);
+  let bestIdx = -1;
+  let bestLevel = 99;
+  let bestHeading = '';
+  let bestScore = 0;
+
+  for (let i = 0; i < lines.length; i++) {
+    const m = lines[i].match(/^(#{1,4})\s+(.+)$/);
+    if (!m) continue;
+    const level = m[1].length;
+    const rawHeading = m[2].replace(/[#*`]/g, '').trim();
+    const hNorm = norm(rawHeading);
+    let score = 0;
+    if (hNorm === qNorm) score = 100;
+    else if (hNorm.includes(qNorm)) score = 80;
+    else if (qTerms.length > 0 && qTerms.every((t) => hNorm.includes(t))) score = 60;
+    else if (qTerms.length > 0 && qTerms.some((t) => hNorm.includes(t))) score = 30;
+    if (score > bestScore) {
+      bestScore = score;
+      bestIdx = i;
+      bestLevel = level;
+      bestHeading = rawHeading;
+    }
+  }
+
+  if (bestIdx === -1) return null;
+  let endIdx = lines.length;
+  for (let i = bestIdx + 1; i < lines.length; i++) {
+    const m = lines[i].match(/^(#{1,4})\s+/);
+    if (m && m[1].length <= bestLevel) {
+      endIdx = i;
+      break;
+    }
+  }
+  return {
+    heading: bestHeading,
+    level: bestLevel,
+    content: lines.slice(bestIdx, endIdx).join('\n').trim(),
+  };
+}
+
+function formatBoundedSkillContent(rawContent, cleanName, options = {}) {
+  const totalLen = rawContent.length;
+  const sections = listMarkdownSections(rawContent);
+  const sectionsHint = sections.length > 0
+    ? `Secciones disponibles: ${sections.slice(0, 12).join(' | ')}`
+    : '';
+  const maxChars = Math.min(Math.max(Number(options.maxChars) || 5000, 300), 20000);
+  const offset = Math.max(Number(options.offset) || 0, 0);
+
+  if (options.section && String(options.section).trim()) {
+    const sec = extractMarkdownSection(rawContent, options.section);
+    if (sec) {
+      const slice = sec.content.slice(offset, offset + maxChars);
+      const truncated = (offset + slice.length) < sec.content.length;
+      const tailParts = [];
+      if (truncated) tailParts.push(`[Seccion "${sec.heading}" truncada ${offset + slice.length}/${sec.content.length} chars; pasa offset=${offset + slice.length}]`);
+      if (sections.length > 1) tailParts.push(sectionsHint);
+      return tailParts.length > 0 ? `${slice}\n\n${tailParts.join('\n')}` : slice;
+    }
+    const fallback = rawContent.slice(0, Math.min(maxChars, 2500));
+    return `[Seccion "${options.section}" no encontrada en "${cleanName}". ${sectionsHint}]\n\n${fallback}`;
+  }
+
+  if (options.full === true) return rawContent;
+  if (offset === 0 && totalLen <= maxChars) return rawContent;
+
+  if (offset > 0) {
+    const slice = rawContent.slice(offset, offset + maxChars);
+    const truncated = (offset + slice.length) < totalLen;
+    const tail = truncated
+      ? `\n\n[Truncado ${offset + slice.length}/${totalLen} chars; pasa offset=${offset + slice.length} o section="<nombre>"${sectionsHint ? ` | ${sectionsHint}` : ''}]`
+      : '';
+    return slice + tail;
+  }
+
+  // Offset 0 and skill exceeds maxChars: keep head + ensure Credenciales/Acceso/SSH block is included
+  let bodyOut = rawContent.slice(0, maxChars);
+  const credSec = extractMarkdownSection(rawContent, 'Credenciales')
+    || extractMarkdownSection(rawContent, 'Acceso')
+    || extractMarkdownSection(rawContent, 'SSH');
+  if (credSec && credSec.content && !bodyOut.includes(credSec.content.slice(0, 60))) {
+    const credPart = credSec.content.slice(0, Math.floor(maxChars * 0.55));
+    const headBudget = Math.max(400, maxChars - credPart.length - 40);
+    bodyOut = `${rawContent.slice(0, headBudget).trimEnd()}\n\n${credPart}`;
+  }
+  const footer = `\n\n[Skill "${cleanName}" resumida (${bodyOut.length}/${totalLen} chars, ~${Math.round(totalLen / 1024)} KB) para ahorrar tokens. Usa section="<seccion>", offset=${maxChars}, o full=true.${sectionsHint ? `\n${sectionsHint}` : ''}]`;
+  return bodyOut + footer;
+}
+
+function getSkill(vaultPath, skillName, workspaceRoot = null, options = {}) {
   if (!vaultPath || !fs.existsSync(vaultPath)) {
     return { isError: true, error: 'Vault no encontrado.' };
   }
   let cleanName = (skillName || '').trim().replace(/\.md$/, '');
   const wsRoot = resolveWorkspaceRoot(workspaceRoot || process.cwd());
+  let foundPath = null;
   if (wsRoot) {
     const wsSkillPath = path.join(wsRoot, '.agents', 'skills', cleanName, 'SKILL.md');
-    if (fs.existsSync(wsSkillPath)) {
-      return {
-        isError: false,
-        skillName: cleanName,
-        path: wsSkillPath,
-        content: fs.readFileSync(wsSkillPath, 'utf8'),
-      };
-    }
+    if (fs.existsSync(wsSkillPath)) foundPath = wsSkillPath;
   }
 
-  const hermesSkillPath = path.join(vaultPath, '01_Skills', `${cleanName}.md`);
-  if (fs.existsSync(hermesSkillPath)) {
-    return {
-      isError: false,
-      skillName: cleanName,
-      path: hermesSkillPath,
-      content: fs.readFileSync(hermesSkillPath, 'utf8'),
-    };
+  if (!foundPath) {
+    const hermesSkillPath = path.join(vaultPath, '01_Skills', `${cleanName}.md`);
+    if (fs.existsSync(hermesSkillPath)) foundPath = hermesSkillPath;
   }
 
   // Search project-scoped skills in 02_Proyectos/*/Skills/
-  const projRoot = path.join(vaultPath, '02_Proyectos');
-  if (fs.existsSync(projRoot)) {
-    try {
-      for (const ent of fs.readdirSync(projRoot, { withFileTypes: true })) {
-        if (!ent.isDirectory()) continue;
-        const projSkill = path.join(projRoot, ent.name, 'Skills', `${cleanName}.md`);
-        if (fs.existsSync(projSkill)) {
-          return {
-            isError: false,
-            skillName: cleanName,
-            path: projSkill,
-            content: fs.readFileSync(projSkill, 'utf8'),
-          };
+  if (!foundPath) {
+    const projRoot = path.join(vaultPath, '02_Proyectos');
+    if (fs.existsSync(projRoot)) {
+      try {
+        for (const ent of fs.readdirSync(projRoot, { withFileTypes: true })) {
+          if (!ent.isDirectory()) continue;
+          const projSkill = path.join(projRoot, ent.name, 'Skills', `${cleanName}.md`);
+          if (fs.existsSync(projSkill)) {
+            foundPath = projSkill;
+            break;
+          }
         }
-      }
-    } catch (e) {}
+      } catch (e) {}
+    }
   }
 
-  const globalSkillPath = path.join(os.homedir(), '.gemini', 'config', 'skills', cleanName, 'SKILL.md');
-  if (fs.existsSync(globalSkillPath)) {
+  if (!foundPath) {
+    const globalSkillPath = path.join(os.homedir(), '.gemini', 'config', 'skills', cleanName, 'SKILL.md');
+    if (fs.existsSync(globalSkillPath)) foundPath = globalSkillPath;
+  }
+
+  if (!foundPath) {
+    const legacySkillPath = path.join(vaultPath, 'Antigravity', 'Skills', `${cleanName}.md`);
+    if (fs.existsSync(legacySkillPath)) foundPath = legacySkillPath;
+  }
+
+  if (!foundPath) {
     return {
-      isError: false,
-      skillName: cleanName,
-      path: globalSkillPath,
-      content: fs.readFileSync(globalSkillPath, 'utf8'),
+      isError: true,
+      error: `Skill no encontrada: "${skillName}" en .agents/skills/, 01_Skills/ ni 02_Proyectos/*/Skills/.`,
     };
   }
 
-  const legacySkillPath = path.join(vaultPath, 'Antigravity', 'Skills', `${cleanName}.md`);
-  if (fs.existsSync(legacySkillPath)) {
-    return {
-      isError: false,
-      skillName: cleanName,
-      path: legacySkillPath,
-      content: fs.readFileSync(legacySkillPath, 'utf8'),
-    };
-  }
-
+  const rawContent = fs.readFileSync(foundPath, 'utf8');
   return {
-    isError: true,
-    error: `Skill no encontrada: "${skillName}" en .agents/skills/, 01_Skills/ ni 02_Proyectos/*/Skills/.`,
+    isError: false,
+    skillName: cleanName,
+    path: foundPath,
+    totalChars: rawContent.length,
+    sections: listMarkdownSections(rawContent),
+    content: formatBoundedSkillContent(rawContent, cleanName, options),
   };
 }
 
@@ -4125,7 +4230,7 @@ function triageContext(vaultPath, query, options = {}) {
   };
 }
 
-function peekMemory(vaultPath, noteName) {
+function peekMemory(vaultPath, noteName, options = {}) {
   if (!noteName) return { error: 'Especifica la nota a inspeccionar.' };
 
   const rawName = noteName.trim();
@@ -4188,6 +4293,33 @@ function peekMemory(vaultPath, noteName) {
 
   const sumMatch = raw.match(/>\s*\[!(?:NOTE|ABSTRACT|INFO)\][^\r\n]*\r?\n>\s*([^\r\n]+)/i);
   const summary = sumMatch ? sumMatch[1].trim() : '';
+
+  if (options && options.section && String(options.section).trim()) {
+    const sec = extractMarkdownSection(raw, options.section);
+    const maxSecChars = Math.min(Math.max(Number(options.maxChars) || 4000, 300), 20000);
+    const sections = listMarkdownSections(raw);
+    if (sec) {
+      const slice = sec.content.slice(0, maxSecChars);
+      const extra = sec.content.length > maxSecChars
+        ? `\n\n*(Seccion truncada ${maxSecChars}/${sec.content.length} chars; usa mode="full" para ver mas).*`
+        : '';
+      return {
+        title: path.basename(target, '.md'),
+        relPath: path.relative(vaultPath, target).replace(/\\/g, '/'),
+        category,
+        section: sec.heading,
+        summary,
+        solution: slice + extra,
+      };
+    }
+    return {
+      title: path.basename(target, '.md'),
+      relPath: path.relative(vaultPath, target).replace(/\\/g, '/'),
+      category,
+      summary,
+      solution: `Seccion "${options.section}" no encontrada. Secciones disponibles: ${sections.slice(0, 12).join(' | ') || '(ninguna)'}`,
+    };
+  }
 
   let body = raw.replace(/^---[\s\S]*?---\r?\n/, '');
   body = body.replace(/---[\s\S]*?\*(?:Conexiones del Grafo|Graph Connections):\*[\s\S]*$/, '');
@@ -5772,4 +5904,6 @@ module.exports = {
   computeFullBM25,
   writeFileIfChanged,
   parseSkillMd,
+  extractMarkdownSection,
+  listMarkdownSections,
 };

@@ -964,7 +964,29 @@ async function main() {
   const freshSkillRecall = fastCtxMod.recallMemoriesFast(fakeVault, 'conecta a erp-fresh por ssh', { project: 'my-cool-app', limit: 2 });
   assert.ok(freshSkillRecall.some((r) => r.kind === 'skill' && r.skillName === 'erp-fresh'), 'loadContextManifestFast must pick up fresh 01_Skills edits immediately');
 
-  // End-to-end PreInvocation hook check with actionable skill recall (<50ms typical)
+  // End-to-end PreInvocation hook check with actionable skill recall + section="Credenciales" + sibling noise pruning
+  const siblingSkillPath = path.join(fakeVault, '01_Skills', 'tercocer.md');
+  fs.writeFileSync(siblingSkillPath, [
+    '---',
+    'title: "Skill: tercocer"',
+    'scope: project',
+    'project: "beta"',
+    '---',
+    '> [!INFO] **Metadatos**',
+    '> - **Descripción**: Catalogo comercial de azulejos Tercocer 2026.',
+    '## Catalogo',
+    'Tarifas y margenes de azulejos.',
+  ].join('\n'), 'utf8');
+  syncEngine.buildContextManifest(fakeVault);
+
+  const betaRecallPruned = fastCtxMod.recallMemoriesFast(fakeVault, 'metete en beta y revisa el error', { project: 'my-cool-app', limit: 2 });
+  assert.strictEqual(betaRecallPruned.length, 1, `exact skill recall must prune unrelated sibling noise, got: ${JSON.stringify(betaRecallPruned)}`);
+  assert.strictEqual(betaRecallPruned[0].skillName, 'beta');
+  assert.strictEqual(betaRecallPruned[0].suggestedSection, 'Credenciales');
+
+  const bothExplicitRecall = fastCtxMod.recallMemoriesFast(fakeVault, 'compara beta y tercocer', { project: 'my-cool-app', limit: 2 });
+  assert.strictEqual(bothExplicitRecall.length, 2, 'explicitly naming two skills must keep both in recall');
+
   const betaHookOut = await runChild(path.join(pluginRes.pluginDir, 'scripts', 'intent-trigger-hook.js'), {
     conversationId: 'ci-beta-recall',
     invocationNum: 0,
@@ -974,7 +996,43 @@ async function main() {
   });
   assert.strictEqual(betaHookOut.code, 0);
   const betaHookMsg = JSON.parse(betaHookOut.out).injectSteps[0].systemMessage.systemMessage;
-  assert.ok(betaHookMsg.includes('[Obsidian Skill Recall]') && betaHookMsg.includes('obsidian_skill(action="get", skill_name="beta")'), `PreInvocation must inject actionable skill recall for beta, got: ${betaHookMsg}`);
+  assert.ok(betaHookMsg.includes('[Obsidian Skill Recall]') && betaHookMsg.includes('obsidian_skill(action="get", skill_name="beta", section="Credenciales")'), `PreInvocation must inject actionable section-targeted skill recall for beta, got: ${betaHookMsg}`);
+  assert.strictEqual(betaHookMsg.includes('tercocer'), false, `PreInvocation must not inject sibling noise tercocer when user asked for beta: ${betaHookMsg}`);
+
+  // Bounded getSkill() + section extraction + bloatedSkills hygiene (>25 KB)
+  const hugeSkillPath = path.join(fakeVault, '01_Skills', 'huge-beta.md');
+  const hugeBody = [
+    '---',
+    'title: "Skill: huge-beta"',
+    'scope: project',
+    'project: "beta"',
+    '---',
+    '# Skill: huge-beta',
+    '## Reglas de Seguridad',
+    'No tocar produccion.',
+    '',
+    '## Historico Largo',
+    'Linea de log historico repetitiva para simular skill inflada. '.repeat(500),
+    '',
+    '## Credenciales de Acceso',
+    '- Alias SSH: `ssh huge44`',
+    '- IP: `10.99.88.77`',
+    '',
+    '## Otros Procedimientos',
+    'Notas finales.',
+  ].join('\n');
+  fs.writeFileSync(hugeSkillPath, hugeBody, 'utf8');
+  const boundedSkill = syncEngine.getSkill(fakeVault, 'huge-beta', fakeWs);
+  assert.ok(boundedSkill.content.length < 6200, `default getSkill must bound huge skills, got ${boundedSkill.content.length} chars`);
+  assert.ok(boundedSkill.content.includes('ssh huge44') && boundedSkill.content.includes('Secciones disponibles:'), 'bounded getSkill must retain Credenciales block and list sections');
+  const sectionOnlySkill = syncEngine.getSkill(fakeVault, 'huge-beta', fakeWs, { section: 'Credenciales' });
+  assert.ok(sectionOnlySkill.content.length < 1000 && sectionOnlySkill.content.includes('10.99.88.77') && !sectionOnlySkill.content.includes('Linea de log historico'), 'section-scoped getSkill must return only requested section');
+  const fullSkill = syncEngine.getSkill(fakeVault, 'huge-beta', fakeWs, { full: true });
+  assert.strictEqual(fullSkill.content.length, hugeBody.length, 'getSkill({ full: true }) must return complete content');
+  const peekSec = syncEngine.peekMemory(fakeVault, 'huge-beta', { section: 'Credenciales' });
+  assert.ok(peekSec.solution.includes('10.99.88.77') && peekSec.solution.length < 600, 'peekMemory({ section }) must extract targeted section');
+  const bloatAudit = syncEngine.consolidateVault(fakeVault, { dryRun: true, workspacePath: fakeWs });
+  assert.ok(Array.isArray(bloatAudit.bloatedSkills) && bloatAudit.bloatedSkills.some((b) => b.name === 'huge-beta' && b.sizeKB >= 25), 'consolidateVault must flag bloated skills >= 25 KB');
 
   // Triage by host inside skill bodyExcerpt + Peek prioritizing credentials section & listing headings
   const triageByHost = syncEngine.triageContext(fakeVault, 'ssh serv38 credenciales');
@@ -1000,7 +1058,7 @@ async function main() {
         if (!l.trim()) continue;
         const msg = JSON.parse(l);
         if (msg.id) map[msg.id] = msg;
-        if (Object.keys(map).length >= 2) {
+        if (Object.keys(map).length >= 4) {
           clearTimeout(timer);
           child.kill();
           resolve(map);
@@ -1009,9 +1067,13 @@ async function main() {
     });
     child.stdin.write(JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'obsidian_triage', arguments: { query: 'credenciales beta', mode: 'search' } } }) + '\n');
     child.stdin.write(JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'obsidian_triage', arguments: { query: 'ssh serv38', mode: 'triage' } } }) + '\n');
+    child.stdin.write(JSON.stringify({ jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: 'obsidian_skill', arguments: { action: 'get', skill_name: 'huge-beta', section: 'Credenciales' } } }) + '\n');
+    child.stdin.write(JSON.stringify({ jsonrpc: '2.0', id: 4, method: 'tools/call', params: { name: 'obsidian_peek', arguments: { noteName: 'huge-beta', section: 'Credenciales' } } }) + '\n');
   });
   assert.ok(mcpSearchRes[1].result.content[0].text.includes('[[beta]]'), `multi-term obsidian_search must find beta for "credenciales beta", got: ${mcpSearchRes[1].result.content[0].text}`);
   assert.ok(mcpSearchRes[2].result.content[0].text.includes('obsidian_skill(action="get", skill_name="beta")'), `obsidian_triage must return actionable skill hint, got: ${mcpSearchRes[2].result.content[0].text}`);
+  assert.ok(mcpSearchRes[3].result.content[0].text.includes('ssh huge44') && mcpSearchRes[3].result.content[0].text.length < 1000, 'MCP obsidian_skill(get, section) must return compact targeted section');
+  assert.ok(mcpSearchRes[4].result.content[0].text.includes('10.99.88.77') && mcpSearchRes[4].result.content[0].text.length < 800, 'MCP obsidian_peek(section) must return compact targeted section');
 
   // Verify AGENTS.md lookup protocol enforces querying Obsidian before claiming missing credentials (ES/EN/ultra)
   const ruleEsCheck = skillInstaller.buildCompactBrainRule({

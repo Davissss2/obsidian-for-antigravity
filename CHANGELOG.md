@@ -5,6 +5,18 @@ All notable changes to the **Obsidian for Antigravity** extension will be docume
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.14.5] - 2026-12-22
+
+### Improved
+- **Token-Bounded & Section-Targeted Skill/Note Reads (`src/sync-engine.js`, `src/mcp-server.js`)**:
+  - Added `section`, `maxChars` (default `5000`, keeping small skills verbatim), `offset`, and `full` parameters to `obsidian_skill(action="get")` so large skills (e.g. 100+ KB runbooks) stop dumping ~25k–30k tokens into context when only credentials or a single section are needed.
+  - Added `extractMarkdownSection()` / `listMarkdownSections()` and exposed optional `section` on `obsidian_peek` so agents can fetch a single `## ` heading cleanly (~95% fewer tokens) with a compact TOC of remaining headings.
+- **Exact-Match Auto-Recall Noise Pruning & Direct Section Hints (`src/project-context-fast.js`, `src/intent-trigger-hook.js`)**:
+  - Pruned weak non-exact secondary hits (`<55%` of top score) whenever `PreInvocation` finds an exact skill-name match (eliminating sibling noise like unrelated project skills), while keeping multiple hits if explicitly named.
+  - Added `suggestedSection: "Credenciales"` hints on operational/SSH prompts so `PreInvocation` guides the AI straight to `obsidian_skill(action="get", skill_name="...", section="Credenciales")`.
+- **Bloated Skill Hygiene Audit (`src/vault-hygiene.js`, `src/cli.js`)**:
+  - Added informational `bloatedSkills` detection (`01_Skills/*.md >= 25 KB`, with `sizeKB` and `approxTokens`) to `consolidateVault()` and `npm run doctor` without breaking `healthy: true`.
+
 ## [1.14.4] - 2026-12-22
 
 ### Fixed
