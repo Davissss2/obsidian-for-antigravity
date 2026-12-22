@@ -326,7 +326,7 @@ function buildCompactBrainRule({
       : `- **Identity:** Agent **${aiName}** | User: **${userCallsign}** (configure via \`/obsidian personality\` or UI only if asked).`;
 
     const lookupLine = proactiveLookup
-      ? '2. Hooks auto-inject project context, core memory & recall; use `obsidian_peek` or `obsidian_triage` only on demand.'
+      ? '2. Hooks auto-inject context, core memory & skill/memory recall. Before claiming missing credentials, SSH/server access, URLs, or project context, ALWAYS query `obsidian_triage` or `obsidian_skill(get)` first (and `obsidian_peek(full)` if needed).'
       : '2. Query Obsidian MCP only on request.';
 
     const saveLine = autoSave
@@ -342,7 +342,7 @@ function buildCompactBrainRule({
         '# Obsidian Brain',
         statusLine,
         `- **Vault:** \`${vaultPath}\` (MCP \`antigravity-obsidian\`).`,
-        '- `.agents/` first; hooks inject context/recall -> `obsidian_peek`/`obsidian_triage` on demand; save: fix->`obsidian_save_memory`, rule/antipattern/habit->`obsidian_memory`, playbook->`obsidian_skill`; read `antigravity-obsidian` SKILL only for `/obsidian`, `obsidian_vault`, or `obsidian_workspace_scope`.',
+        '- `.agents/` first; hooks inject context/recall; BEFORE saying credentials/SSH/context are missing, query `obsidian_triage`/`obsidian_skill(get)`/`obsidian_peek`; save: fix->`obsidian_save_memory`, rule/habit->`obsidian_memory`, playbook->`obsidian_skill`; read `antigravity-obsidian` SKILL only for `/obsidian`, `obsidian_vault`, or `obsidian_workspace_scope`.',
         '',
       ].join('\n');
     }
@@ -371,7 +371,7 @@ function buildCompactBrainRule({
     : `- **Identidad:** Agente **${aiName}** | Trato: **${userCallsign}** (ajustable via \`/obsidian personality\` o UI solo si se pide).`;
 
   const lookupLine = proactiveLookup
-    ? '2. Hooks inyectan contexto, memoria base y recall; usar `obsidian_peek` o `obsidian_triage` solo bajo demanda.'
+    ? '2. Hooks inyectan contexto, memoria base y recall de skills/memorias. Antes de decir que faltan credenciales, SSH, URLs, accesos o contexto de un proyecto/servidor, consultar SIEMPRE `obsidian_triage` o `obsidian_skill(get)` (y `obsidian_peek(full)` si hace falta).'
     : '2. Consultar Obsidian MCP solo bajo peticion.';
 
   const saveLine = autoSave
@@ -387,7 +387,7 @@ function buildCompactBrainRule({
       '# Obsidian Brain',
       statusLine,
       `- **Vault:** \`${vaultPath}\` (MCP \`antigravity-obsidian\`).`,
-      '- `.agents/` primero; hooks inyectan contexto/recall -> `obsidian_peek`/`obsidian_triage` bajo demanda; guarda: fix->`obsidian_save_memory`, regla/prohibicion/habito->`obsidian_memory`, proceso->`obsidian_skill`; lee SKILL `antigravity-obsidian` solo para `/obsidian`, `obsidian_vault` o `obsidian_workspace_scope`.',
+      '- `.agents/` primero; hooks inyectan contexto/recall; ANTES de decir que faltan credenciales/SSH/contexto, consultar `obsidian_triage`/`obsidian_skill(get)`/`obsidian_peek`; guarda: fix->`obsidian_save_memory`, regla/habito->`obsidian_memory`, proceso->`obsidian_skill`; lee SKILL `antigravity-obsidian` solo para `/obsidian`, `obsidian_vault` o `obsidian_workspace_scope`.',
       '',
     ].join('\n');
   }

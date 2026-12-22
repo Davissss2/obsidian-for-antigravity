@@ -133,18 +133,30 @@ async function main() {
         });
         if (recalled.length > 0) {
           if (!Array.isArray(state.recalledMemories)) state.recalledMemories = [];
+          const skillItems = [];
           const memItems = [];
           for (const m of recalled) {
-            state.recalledMemories.push(m.title);
+            const dedupeKey = m.kind === 'skill' ? `skill:${m.skillName || m.title}` : m.title;
+            state.recalledMemories.push(dedupeKey);
             const detail = m.takeaway
               ? fastCtx.trimWordBoundary(m.takeaway, 120)
               : (m.summary && m.summary.length >= 16
                   ? fastCtx.trimWordBoundary(m.summary, 115)
                   : (m.snippet ? fastCtx.trimWordBoundary(m.snippet, 115) : ''));
-            const viaTag = m.viaGraph ? ` [via [[${m.viaGraph}]]]` : '';
-            memItems.push(`[[${m.title}]]${viaTag}${detail ? `: ${detail}` : ''}`);
+            if (m.kind === 'skill') {
+              const sName = m.skillName || m.title;
+              skillItems.push(`"${sName}" -> obsidian_skill(action="get", skill_name="${sName}")${detail ? ` (${detail})` : ''}`);
+            } else {
+              const viaTag = m.viaGraph ? ` [via [[${m.viaGraph}]]]` : '';
+              memItems.push(`[[${m.title}]]${viaTag}${detail ? `: ${detail}` : ''}`);
+            }
           }
-          lines.push(`[Obsidian Memory Recall] ${memItems.join(' | ')}`);
+          if (skillItems.length > 0) {
+            lines.push(`[Obsidian Skill Recall] ${skillItems.join(' | ')}`);
+          }
+          if (memItems.length > 0) {
+            lines.push(`[Obsidian Memory Recall] ${memItems.join(' | ')}`);
+          }
         }
       }
     }

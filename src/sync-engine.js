@@ -1653,7 +1653,7 @@ function parseSkillMd(filePath) {
         name = val;
         i++;
       } else if (key === 'description') {
-        if (val === '>' || val === '|') {
+        if (/^[>|][+-]?$/.test(val)) {
           i++;
           const descParts = [];
           while (i < lines.length && (lines[i].startsWith('  ') || lines[i].trim() === '')) {
@@ -3625,28 +3625,62 @@ function buildContextManifest(vaultPath) {
     }
   }
 
+  const extractSkillExcerpt = (rawTxt, maxLen = 900) => {
+    const withoutFm = String(rawTxt || '')
+      .replace(/^---[\s\S]*?---\r?\n?/, '')
+      .replace(/---[\s\S]*?\*(?:Conexiones|Graph)[\s\S]*$/i, '')
+      .replace(/^>\s*\[!INFO\][^\r\n]*(?:\r?\n>[^\r\n]*)*/gim, '');
+    const clean = (s) => String(s || '')
+      .replace(/```[a-zA-Z]*\n?/g, ' ')
+      .replace(/[#*`_>~|]/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+    const credMatch = withoutFm.match(/(^##+\s*[^\r\n]*(?:credencial|acceso|ssh|servidor|conexi[oó]n|entorno|auth|backoffice)[^\r\n]*\r?\n[\s\S]*?)(?=\r?\n##\s|\r?\n---|$)/im);
+    const intro = clean(withoutFm).slice(0, 420);
+    if (credMatch) {
+      const credClean = clean(credMatch[1]).slice(0, 520);
+      if (credClean && !intro.toLowerCase().includes(credClean.slice(0, 40).toLowerCase())) {
+        return `${credClean} ${intro}`.trim().slice(0, maxLen);
+      }
+    }
+    return clean(withoutFm).slice(0, maxLen);
+  };
+
   const skills = [];
+  const skillIndexByName = new Map();
   if (fs.existsSync(skiDir)) {
     for (const f of fs.readdirSync(skiDir)) {
       if (!f.endsWith('.md') || f.startsWith('00')) continue;
       const fp = path.join(skiDir, f);
       try {
         const txt = fs.readFileSync(fp, 'utf8');
+        const stat = fs.statSync(fp);
         const nameMatch = txt.match(/^title:\s*"Skill:\s*([^"\r\n]+)"/m) || txt.match(/^#+\s*Skill:\s*\[\[([^\]]+)\]\]/m) || txt.match(/^skill:\s*([^\r\n]+)/m);
         const name = nameMatch ? nameMatch[1].trim() : f.replace(/\.md$/, '').replace(/^\[Proyecto\]\s*/, '');
 
         const scopeMatch = txt.match(/^scope:\s*(\w+)/m);
         const scope = scopeMatch ? scopeMatch[1].trim() : 'global';
 
-        const descMatch = txt.match(/>\s*-\s*\*\*Descripción\*\*:\s*([^\r\n]+)/i);
-        const description = descMatch ? descMatch[1].trim() : '';
+        const projMatch = txt.match(/^project:\s*["']?([^"'\r\n]+)["']?/m) || txt.match(/>\s*-\s*\*\*Proyecto\*\*:\s*`?([^`\r\n]+)`?/i);
+        const skillProject = projMatch ? projMatch[1].trim() : '';
 
-        skills.push({
+        const descMatch = txt.match(/>\s*-\s*\*\*Descripción\*\*:\s*([^\r\n]+)/i);
+        let description = descMatch ? descMatch[1].trim() : '';
+        if (!description || /^[>|][+-]?$/.test(description) || /^sin descripci[oó]n$/i.test(description)) {
+          description = extractSkillExcerpt(txt, 180);
+        }
+
+        const entry = {
           name,
           scope,
-          description: description.slice(0, 160),
+          project: skillProject || undefined,
+          description: description.slice(0, 180),
+          bodyExcerpt: extractSkillExcerpt(txt, 900),
           relPath: `01_Skills/${f}`,
-        });
+          updated: stat.mtime.toISOString().split('T')[0],
+        };
+        skillIndexByName.set(name.toLowerCase(), skills.length);
+        skills.push(entry);
       } catch (e) {}
     }
   }
@@ -3681,15 +3715,29 @@ function buildContextManifest(vaultPath) {
           try {
             for (const sf of fs.readdirSync(projSkillsDir)) {
               if (!sf.endsWith('.md')) continue;
-              const sTxt = fs.readFileSync(path.join(projSkillsDir, sf), 'utf8');
+              const sFullPath = path.join(projSkillsDir, sf);
               const sName = sf.replace(/\.md$/, '');
-              const sDesc = sTxt.replace(/^---[\s\S]*?---\r?\n/, '').replace(/[#*`_>~|]/g, ' ').replace(/\s+/g, ' ').trim();
+              const existingIdx = skillIndexByName.get(sName.toLowerCase());
+              if (existingIdx !== undefined) {
+                if (!skills[existingIdx].project) skills[existingIdx].project = pName;
+                continue;
+              }
+              const sTxt = fs.readFileSync(sFullPath, 'utf8');
+              const sStat = fs.statSync(sFullPath);
+              const descMatch = sTxt.match(/>\s*-\s*\*\*Descripción\*\*:\s*([^\r\n]+)/i);
+              let sDesc = descMatch ? descMatch[1].trim() : '';
+              if (!sDesc || /^[>|][+-]?$/.test(sDesc) || /^sin descripci[oó]n$/i.test(sDesc)) {
+                sDesc = extractSkillExcerpt(sTxt, 180);
+              }
+              skillIndexByName.set(sName.toLowerCase(), skills.length);
               skills.push({
                 name: sName,
                 scope: 'project',
                 project: pName,
-                description: sDesc.slice(0, 160),
+                description: sDesc.slice(0, 180),
+                bodyExcerpt: extractSkillExcerpt(sTxt, 900),
                 relPath: `02_Proyectos/${pName}/Skills/${sf}`,
+                updated: sStat.mtime.toISOString().split('T')[0],
               });
             }
           } catch (e) {}
@@ -3737,8 +3785,9 @@ function getContextManifest(vaultPath, forceRebuild = false) {
       const data = JSON.parse(fs.readFileSync(manifestFile, 'utf8'));
       const diffMs = Date.now() - new Date(data.updatedAt || 0).getTime();
       if (diffMs < 7200000) {
-        // Fast freshness check (<2ms): rebuild immediately if any memory note changed after manifest
+        // Fast freshness check (<2ms): rebuild immediately if any memory or skill note changed after manifest
         const memDir = path.join(vaultPath, '00_Agente', 'Memorias');
+        const skiDir = path.join(vaultPath, '01_Skills');
         let stale = false;
         if (fs.existsSync(memDir)) {
           const diskFiles = fs.readdirSync(memDir).filter((f) => f.endsWith('.md') && !f.startsWith('00'));
@@ -3747,6 +3796,20 @@ function getContextManifest(vaultPath, forceRebuild = false) {
           } else {
             for (const f of diskFiles) {
               if (fs.statSync(path.join(memDir, f)).mtimeMs > mStat.mtimeMs + 500) {
+                stale = true;
+                break;
+              }
+            }
+          }
+        }
+        if (!stale && fs.existsSync(skiDir)) {
+          const diskSkills = fs.readdirSync(skiDir).filter((f) => f.endsWith('.md') && !f.startsWith('00'));
+          const indexedRootSkills = (Array.isArray(data.skills) ? data.skills : []).filter((s) => String(s.relPath || '').startsWith('01_Skills/'));
+          if (diskSkills.length !== indexedRootSkills.length || (indexedRootSkills.length > 0 && indexedRootSkills.some((s) => s.bodyExcerpt === undefined))) {
+            stale = true;
+          } else {
+            for (const f of diskSkills) {
+              if (fs.statSync(path.join(skiDir, f)).mtimeMs > mStat.mtimeMs + 500) {
                 stale = true;
                 break;
               }
@@ -3855,7 +3918,7 @@ function computeFullBM25(corpus, queryTokens, k1 = 1.2, b = 0.75) {
 
   const docData = corpus.map(doc => {
     const tTokens = tokenizeBag(doc.title || doc.name || '');
-    const tagTokens = tokenizeBag((doc.tags || []).join(' '));
+    const tagTokens = tokenizeBag([...(doc.tags || []), doc.project || ''].join(' '));
     const sTokens = tokenizeBag(doc.summary || doc.description || '');
     const bTokens = tokenizeBag(doc.bodyExcerpt || doc.body || doc.solution || '');
 
@@ -3903,7 +3966,8 @@ function computeFullBM25(corpus, queryTokens, k1 = 1.2, b = 0.75) {
         const weightedTF = 5.0 * countT + 3.5 * countTag + 2.5 * countS + 1.0 * countB;
         const idf = Math.log(1 + (N - df[q] + 0.5) / (df[q] + 0.5));
         const num = weightedTF * (k1 + 1);
-        const denom = weightedTF + k1 * (1 - b + b * (d.weightedLen / avgdl));
+        const normLen = Math.min(d.weightedLen / avgdl, 1.8);
+        const denom = weightedTF + k1 * (1 - b + b * normLen);
         score += idf * (num / denom);
       }
     }
@@ -3970,20 +4034,26 @@ function triageContext(vaultPath, query, options = {}) {
     return doc;
   };
 
-  // 1. BM25 on Skills (global + project-scoped)
-  let skillMatch = null;
+  // 1. BM25 on Skills (global + project-scoped, using description + project + bodyExcerpt)
   const scoredSkills = computeFullBM25(manifest.skills || [], queryTokens).map(applyProjectBoost);
   scoredSkills.sort((a, b) => b.score - a.score);
-  if (scoredSkills.length > 0 && scoredSkills[0].score >= 2.0) {
-    const best = scoredSkills[0];
-    skillMatch = {
-      name: best.name,
-      scope: best.scope,
-      project: best.project || undefined,
-      summary: best.description || 'Procedimiento especializado',
-      score: Math.round(best.score * 100) / 100,
-    };
+  const seenSkillNames = new Set();
+  const skillMatches = [];
+  for (const s of scoredSkills) {
+    if (s.score < 1.2 || !Array.isArray(s.matchedTerms) || s.matchedTerms.length === 0) break;
+    const key = String(s.name || '').toLowerCase();
+    if (!key || seenSkillNames.has(key)) continue;
+    seenSkillNames.add(key);
+    skillMatches.push({
+      name: s.name,
+      scope: s.scope,
+      project: s.project || undefined,
+      summary: (s.description && !/^[>|][+-]?$/.test(s.description)) ? s.description : (s.snippet || 'Procedimiento especializado'),
+      score: Math.round(s.score * 100) / 100,
+    });
+    if (skillMatches.length >= 2) break;
   }
+  const skillMatch = skillMatches[0] || null;
 
   // 2. Full-Text BM25 on Memories + Project Blueprints + 1-hop [[wikilink]] graph expansion
   const knowledgeCorpus = [...(manifest.memories || []), ...(manifest.blueprints || [])];
@@ -4050,6 +4120,7 @@ function triageContext(vaultPath, query, options = {}) {
     project: options.project || undefined,
     hasAntecedents,
     skillMatch,
+    skillMatches,
     memories: topMemories,
   };
 }
@@ -4120,13 +4191,25 @@ function peekMemory(vaultPath, noteName) {
 
   let body = raw.replace(/^---[\s\S]*?---\r?\n/, '');
   body = body.replace(/---[\s\S]*?\*(?:Conexiones del Grafo|Graph Connections):\*[\s\S]*$/, '');
+  const sectionHeadings = [...body.matchAll(/^##\s+([^\r\n]+)/gm)].map((m) => m[1].trim()).filter(Boolean);
+  const credSecMatch = body.match(/(^##+\s*[^\r\n]*(?:credencial|acceso|ssh|servidor|conexi[oó]n|entorno|auth|backoffice)[^\r\n]*\r?\n[\s\S]*?)(?=\r?\n##\s|\r?\n---|$)/im);
   body = body.replace(/^#+\s*[^\r\n]+/gm, '').trim();
 
   const detailsMatch = raw.match(/##\s*(?:Detalles y Solución|Solución Técnica|Technical Solution|Solución)\r?\n([\s\S]*?)(?:---|###|$)/i);
   let solutionText = detailsMatch ? detailsMatch[1].trim() : body;
+  if (!detailsMatch && credSecMatch && body.length > 1200) {
+    const credBlock = credSecMatch[1].trim();
+    if (credBlock && !solutionText.slice(0, 900).includes(credBlock.slice(0, 40))) {
+      solutionText = `${credBlock}\n\n${body}`;
+    }
+  }
 
   if (solutionText.length > 1200) {
-    solutionText = solutionText.slice(0, 1200) + '\n\n*(Extracto resumido para ahorrar contexto).*';
+    const secHint = sectionHeadings.length > 0
+      ? `\nSecciones disponibles: ${sectionHeadings.slice(0, 8).join(' | ')}`
+      : '';
+    solutionText = solutionText.slice(0, 1200)
+      + `\n\n*(Extracto resumido — usa obsidian_peek(noteName="${path.basename(target, '.md')}", mode="full") para ver completo).${secHint}*`;
   }
 
   return {
@@ -5688,4 +5771,5 @@ module.exports = {
   tokenize,
   computeFullBM25,
   writeFileIfChanged,
+  parseSkillMd,
 };

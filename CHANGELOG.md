@@ -5,6 +5,23 @@ All notable changes to the **Obsidian for Antigravity** extension will be docume
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.14.4] - 2026-12-22
+
+### Fixed
+- **Automatic Skill Recall & Cross-Project Entity Matching in `PreInvocation` (`src/project-context-fast.js`, `src/intent-trigger-hook.js`)**:
+  - Included deduplicated vault skills (`01_Skills/`) in `recallMemoriesFast()` with `<2ms` freshness overlay so operational skills containing SSH hosts, URLs, and credentials (e.g. `beta`, `qr-precios`, `fleet-mdm`) are recalled automatically instead of falling through to unrelated historical memories.
+  - Added exact skill/project entity matching so short 3–4 character project/server names (`beta`, `crm`, `mdm`, `erp`, `vnc`) and explicit cross-workspace references bypass the `>=5`-char / `df<=2` / current-workspace-only filters and emit actionable `[Obsidian Skill Recall] "<name>" -> obsidian_skill(action="get", skill_name="<name>")` pointers.
+- **Skill Indexing, YAML Multiline Descriptions & BM25 Normalization (`src/sync-engine.js`)**:
+  - Fixed `parseSkillMd()` to parse YAML folded/literal block scalars (`>-`, `>+`, `|-`, `|+`) instead of storing literal `">-"`.
+  - Deduplicated `01_Skills/` vs `02_Proyectos/*/Skills/` in `context-manifest.json`, indexed `project` + credentials-prioritized `bodyExcerpt` on skills, extended `getContextManifest()` freshness detection to `01_Skills/`, and capped BM25 length normalization so rich skills are not over-penalized.
+- **Multi-Term Search & Section-Aware Peek (`src/mcp-server.js`, `src/sync-engine.js`)**:
+  - Upgraded `obsidian_search` (`obsidian_triage` `mode="search"`) to accent-insensitive multi-term matching in any word order across skill bodies/projects/memories (fixes non-contiguous queries like `"credenciales beta"`).
+  - Updated `obsidian_triage` to surface top matching skills with direct `obsidian_skill(action="get", skill_name="...")` hints, and updated `peekMemory()` to prioritize credentials/SSH/access sections and list available `## ` headings when truncating long notes/skills.
+
+### Improved
+- **Proactive Lookup Protocol in Cache-Safe `AGENTS.md` (`src/skill-installer.js`)**:
+  - Updated `buildCompactBrainRule()` (ES/EN, `balanced`/`full`/`ultra`, 100% static) to explicitly require querying `obsidian_triage` or `obsidian_skill(get)` before claiming credentials, SSH/server access, URLs, or project context are missing.
+
 ## [1.14.3] - 2026-12-16
 
 ### Fixed

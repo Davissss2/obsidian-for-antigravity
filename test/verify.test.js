@@ -885,6 +885,146 @@ async function main() {
   });
   assert.deepStrictEqual(JSON.parse(disabledSesPlain.out), {}, 'sessionStartEnabled: false on unrouted workspace must emit {} (0 tokens)');
 
+  // 5b. Skill recall (short 4-char cross-project skill like "beta"), YAML >- parser, manifest dedupe, multi-term search, peek sections & AGENTS.md lookup rule
+  const foldedSkillDir = path.join(fakeWs, '.agents', 'skills', 'folded-desc');
+  fs.mkdirSync(foldedSkillDir, { recursive: true });
+  fs.writeFileSync(path.join(foldedSkillDir, 'SKILL.md'), [
+    '---',
+    'name: folded-desc',
+    'description: >-',
+    '  Playbook multilinea para despliegue seguro',
+    '  en servidores remotos.',
+    '---',
+    '# Folded Desc',
+    'Contenido.',
+  ].join('\n'), 'utf8');
+  const parsedFolded = syncEngine.parseSkillMd(path.join(foldedSkillDir, 'SKILL.md'));
+  assert.strictEqual(parsedFolded.description, 'Playbook multilinea para despliegue seguro en servidores remotos.', 'parseSkillMd must parse YAML >- folded descriptions');
+
+  const betaSkillMd = [
+    '---',
+    'title: "Skill: beta"',
+    'type: antigravity-skill',
+    'scope: project',
+    'project: "beta"',
+    'updated: 2026-12-21',
+    '---',
+    '# Skill: beta (Proyecto: beta)',
+    '> [!INFO] **Metadatos de la Skill**',
+    '> - **Nombre**: `beta`',
+    '> - **Proyecto**: `beta`',
+    '> - **Descripción**: Instrucciones y credenciales para conectar por SSH al servidor beta.tiendareco.com.',
+    '',
+    '## Reglas de Seguridad',
+    'No tocar produccion. ' + 'Detalle operativo de relleno. '.repeat(60),
+    '',
+    '## Credenciales de Acceso',
+    '- Alias SSH: `ssh serv38` (IP `93.95.210.71`, usuario `informaticaSSH`)',
+    '- URL: `https://beta.tiendareco.com/`',
+    '',
+    '## Historico de Fixes',
+    'Listado historico.',
+  ].join('\n');
+  fs.mkdirSync(path.join(fakeVault, '01_Skills'), { recursive: true });
+  fs.mkdirSync(path.join(fakeVault, '02_Proyectos', 'beta', 'Skills'), { recursive: true });
+  fs.writeFileSync(path.join(fakeVault, '01_Skills', 'beta.md'), betaSkillMd, 'utf8');
+  fs.writeFileSync(path.join(fakeVault, '02_Proyectos', 'beta', 'Skills', 'beta.md'), betaSkillMd, 'utf8');
+  syncEngine.saveNewMemory(fakeVault, {
+    title: 'Despliegue Fleet MDM en Beta',
+    summary: 'Despliegue Docker Fleet MDM en servidor beta mdm.example.com',
+    content: 'Detalle historico MDM en beta.',
+    project: 'MDM',
+    tags: ['mdm', 'beta'],
+  });
+  const dedupedManifest = syncEngine.buildContextManifest(fakeVault);
+  const betaSkillEntries = dedupedManifest.skills.filter((s) => s.name === 'beta');
+  assert.strictEqual(betaSkillEntries.length, 1, 'buildContextManifest must deduplicate 01_Skills vs 02_Proyectos/*/Skills');
+  assert.strictEqual(betaSkillEntries[0].project, 'beta', 'manifest skill must preserve project');
+  assert.ok(betaSkillEntries[0].bodyExcerpt && betaSkillEntries[0].bodyExcerpt.includes('serv38'), 'manifest skill must index credentials/SSH in bodyExcerpt');
+
+  // Freshness overlay for newly added 01_Skills/*.md without rebuilding manifest
+  const freshSkillPath = path.join(fakeVault, '01_Skills', 'erp-fresh.md');
+  fs.writeFileSync(freshSkillPath, [
+    '---',
+    'title: "Skill: erp-fresh"',
+    'scope: project',
+    'project: "erp-fresh"',
+    '---',
+    '> [!INFO] **Metadatos**',
+    '> - **Descripción**: Credenciales SSH para servidor erp-fresh.',
+    '## Credenciales de Acceso',
+    '- Alias: `ssh erp99`',
+  ].join('\n'), 'utf8');
+  const freshSkillTime = new Date(Date.now() + 5000);
+  fs.utimesSync(freshSkillPath, freshSkillTime, freshSkillTime);
+
+  // Cross-workspace recall from my-cool-app when user asks to connect to "beta"
+  const betaRecall = fastCtxMod.recallMemoriesFast(fakeVault, 'metete en beta y revisa el error', { project: 'my-cool-app', limit: 2 });
+  assert.ok(betaRecall.length >= 1 && betaRecall[0].kind === 'skill' && betaRecall[0].skillName === 'beta', `expected Skill beta as #1 cross-workspace recall, got: ${JSON.stringify(betaRecall)}`);
+  const freshSkillRecall = fastCtxMod.recallMemoriesFast(fakeVault, 'conecta a erp-fresh por ssh', { project: 'my-cool-app', limit: 2 });
+  assert.ok(freshSkillRecall.some((r) => r.kind === 'skill' && r.skillName === 'erp-fresh'), 'loadContextManifestFast must pick up fresh 01_Skills edits immediately');
+
+  // End-to-end PreInvocation hook check with actionable skill recall (<50ms typical)
+  const betaHookOut = await runChild(path.join(pluginRes.pluginDir, 'scripts', 'intent-trigger-hook.js'), {
+    conversationId: 'ci-beta-recall',
+    invocationNum: 0,
+    lastUserInput: 'metete en beta y mira los logs de nginx',
+    workspacePaths: [fakeWs],
+    cwd: fakeWs,
+  });
+  assert.strictEqual(betaHookOut.code, 0);
+  const betaHookMsg = JSON.parse(betaHookOut.out).injectSteps[0].systemMessage.systemMessage;
+  assert.ok(betaHookMsg.includes('[Obsidian Skill Recall]') && betaHookMsg.includes('obsidian_skill(action="get", skill_name="beta")'), `PreInvocation must inject actionable skill recall for beta, got: ${betaHookMsg}`);
+
+  // Triage by host inside skill bodyExcerpt + Peek prioritizing credentials section & listing headings
+  const triageByHost = syncEngine.triageContext(fakeVault, 'ssh serv38 credenciales');
+  assert.ok(triageByHost.skillMatch && triageByHost.skillMatch.name === 'beta', 'triageContext must match skill by SSH host in bodyExcerpt');
+  const peekBeta = syncEngine.peekMemory(fakeVault, 'beta');
+  assert.ok(peekBeta.solution.includes('serv38') && peekBeta.solution.includes('Secciones disponibles:'), `peekMemory must prioritize credentials block and list sections on long skills, got: ${peekBeta.solution.slice(0, 220)}`);
+
+  // Multi-term accent-insensitive MCP search ("credenciales beta" non-contiguous)
+  const mcpSearchRes = await new Promise((resolve, reject) => {
+    const child = spawn(process.execPath, [path.join(pluginRes.pluginDir, 'scripts', 'mcp-server.js')], {
+      cwd: tmpRoot,
+      env: { ...process.env, HOME: fakeHome, USERPROFILE: fakeHome, OBSIDIAN_VAULT_PATH: fakeVault },
+      stdio: ['pipe', 'pipe', 'pipe'],
+    });
+    let buf = '';
+    const map = {};
+    const timer = setTimeout(() => { child.kill(); reject(new Error('MCP search timeout')); }, 5000);
+    child.stdout.on('data', (chunk) => {
+      buf += chunk.toString();
+      const lines = buf.split('\n');
+      buf = lines.pop();
+      for (const l of lines) {
+        if (!l.trim()) continue;
+        const msg = JSON.parse(l);
+        if (msg.id) map[msg.id] = msg;
+        if (Object.keys(map).length >= 2) {
+          clearTimeout(timer);
+          child.kill();
+          resolve(map);
+        }
+      }
+    });
+    child.stdin.write(JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'obsidian_triage', arguments: { query: 'credenciales beta', mode: 'search' } } }) + '\n');
+    child.stdin.write(JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'obsidian_triage', arguments: { query: 'ssh serv38', mode: 'triage' } } }) + '\n');
+  });
+  assert.ok(mcpSearchRes[1].result.content[0].text.includes('[[beta]]'), `multi-term obsidian_search must find beta for "credenciales beta", got: ${mcpSearchRes[1].result.content[0].text}`);
+  assert.ok(mcpSearchRes[2].result.content[0].text.includes('obsidian_skill(action="get", skill_name="beta")'), `obsidian_triage must return actionable skill hint, got: ${mcpSearchRes[2].result.content[0].text}`);
+
+  // Verify AGENTS.md lookup protocol enforces querying Obsidian before claiming missing credentials (ES/EN/ultra)
+  const ruleEsCheck = skillInstaller.buildCompactBrainRule({
+    vaultPath: fakeVault, aiName: 'Pedro', userCallsign: 'Usuario', personality: '', personalityConfigured: true,
+    proactiveLookup: true, autoSave: true, isEn: false, tokenProfile: 'balanced',
+  });
+  const ruleEnCheck = skillInstaller.buildCompactBrainRule({
+    vaultPath: fakeVault, aiName: 'Pedro', userCallsign: 'User', personality: '', personalityConfigured: true,
+    proactiveLookup: true, autoSave: true, isEn: true, tokenProfile: 'balanced',
+  });
+  assert.ok(ruleEsCheck.includes('credenciales') && ruleEsCheck.includes('obsidian_skill(get)'), 'ES AGENTS.md must instruct querying Obsidian before claiming missing credentials');
+  assert.ok(ruleEnCheck.includes('credentials') && ruleEnCheck.includes('obsidian_skill(get)'), 'EN AGENTS.md must instruct querying Obsidian before claiming missing credentials');
+
   console.log(JSON.stringify({
     status: 'PASS',
     mcpTools: tools.length,

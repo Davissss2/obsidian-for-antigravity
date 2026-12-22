@@ -642,8 +642,12 @@ async function executeTool(name, args = {}) {
           limit: args.limit || 2,
         });
         const outLines = [];
-        if (result.skillMatch) {
-          outLines.push(`Skill: ${result.skillMatch.name} (${result.skillMatch.scope}) — ${result.skillMatch.summary}`);
+        const matchedSkills = Array.isArray(result.skillMatches) && result.skillMatches.length > 0
+          ? result.skillMatches
+          : (result.skillMatch ? [result.skillMatch] : []);
+        for (const s of matchedSkills) {
+          const proj = s.project ? `, ${s.project}` : '';
+          outLines.push(`Skill: ${s.name} (${s.scope}${proj}) -> obsidian_skill(action="get", skill_name="${s.name}") — ${s.summary}`);
         }
         for (const m of result.memories || []) {
           const via = m.viaGraph ? ` [via [[${m.viaGraph}]]]` : '';
@@ -736,10 +740,18 @@ async function executeTool(name, args = {}) {
       }
 
       case 'obsidian_search': {
-        const query = (args.query || '').toLowerCase().trim();
+        const normText = (s) => String(s || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+        const query = normText(args.query || '').trim();
         if (!query) {
           return { content: [{ type: 'text', text: 'Consulta vacia.' }] };
         }
+        const queryTerms = query.split(/\s+/).map((t) => t.trim()).filter((t) => t.length >= 2);
+        const matchesHaystack = (rawHay) => {
+          const hay = normText(rawHay);
+          if (hay.includes(query)) return true;
+          if (queryTerms.length > 1) return queryTerms.every((t) => hay.includes(t));
+          return false;
+        };
         const folderMap = {
           Memoria: path.join(vaultPath, '00_Agente', 'Memorias'),
           Skills: path.join(vaultPath, '01_Skills'),
@@ -763,22 +775,22 @@ async function executeTool(name, args = {}) {
             const includeMem = !args.folder || args.folder === 'Todas' || args.folder === 'Memoria';
             const includeSki = !args.folder || args.folder === 'Todas' || args.folder === 'Skills';
             const includePro = !args.folder || args.folder === 'Todas' || args.folder === 'Proyectos';
-            if (includeMem) {
-              for (const m of (manifest.memories || [])) {
-                const hay = `${m.title || ''} ${m.summary || ''} ${m.bodyExcerpt || ''} ${(m.tags || []).join(' ')}`.toLowerCase();
-                if (hay.includes(query)) addMatch(m.title, m.relPath, m.summary || m.bodyExcerpt);
-              }
-            }
             if (includeSki) {
               for (const s of (manifest.skills || [])) {
-                const hay = `${s.name || ''} ${s.description || ''}`.toLowerCase();
-                if (hay.includes(query)) addMatch(s.name, s.relPath, s.description);
+                const hay = `${s.name || ''} ${s.project || ''} ${s.description || ''} ${s.bodyExcerpt || ''}`;
+                if (matchesHaystack(hay)) addMatch(s.name, s.relPath, s.description || s.bodyExcerpt);
+              }
+            }
+            if (includeMem) {
+              for (const m of (manifest.memories || [])) {
+                const hay = `${m.title || ''} ${m.project || ''} ${m.summary || ''} ${m.bodyExcerpt || ''} ${(m.tags || []).join(' ')}`;
+                if (matchesHaystack(hay)) addMatch(m.title, m.relPath, m.summary || m.bodyExcerpt);
               }
             }
             if (includePro) {
               for (const b of (manifest.blueprints || [])) {
-                const hay = `${b.title || ''} ${b.summary || ''} ${b.bodyExcerpt || ''}`.toLowerCase();
-                if (hay.includes(query)) addMatch(b.title, b.relPath, b.summary || b.bodyExcerpt);
+                const hay = `${b.title || ''} ${b.project || ''} ${b.summary || ''} ${b.bodyExcerpt || ''}`;
+                if (matchesHaystack(hay)) addMatch(b.title, b.relPath, b.summary || b.bodyExcerpt);
               }
             }
           } catch (e) {}
@@ -802,7 +814,7 @@ async function executeTool(name, args = {}) {
                   if (seenPaths.has(relPath)) continue;
                   try {
                     const content = fs.readFileSync(fullPath, 'utf8');
-                    if (item.name.toLowerCase().includes(query) || content.toLowerCase().includes(query)) {
+                    if (matchesHaystack(`${item.name}\n${content}`)) {
                       addMatch(
                         item.name.replace(/\.md$/, ''),
                         relPath,

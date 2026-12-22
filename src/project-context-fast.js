@@ -33,6 +33,8 @@ const STOPWORDS = new Set([
   'nice', 'thing', 'things', 'confunda', 'siga', 'correcto', 'hacerlo', 'pueda',
 ]);
 
+const OPERATIONAL_INTENT_RE = /\b(?:metete|mete|entra|entrar|conecta|conectate|conectar|ssh|credencial(?:es)?|acceso|accesos|password|contrasena|clave|claves|servidor|server|panel|backoffice|admin|deploy|despliega|despliegue|log|logs|bd|bbdd|mysql|mariadb|postgres|plesk|nginx|docker|entorno|produccion|staging|ip|puerto|url|login|token|api)\b/i;
+
 function sanitizeFilename(name) {
   return String(name || '').replace(/[\\/:*?"<>|]/g, '-').trim();
 }
@@ -464,6 +466,93 @@ function parseMemoryFileFast(fp, fileName) {
   }
 }
 
+function extractSkillBodyExcerptFast(rawTxt, maxLen = 900) {
+  const withoutFm = String(rawTxt || '')
+    .replace(/^---[\s\S]*?---\r?\n?/, '')
+    .replace(/---[\s\S]*?\*(?:Conexiones|Graph)[\s\S]*$/i, '')
+    .replace(/^>\s*\[!INFO\][^\r\n]*(?:\r?\n>[^\r\n]*)*/gim, '');
+  const cleanText = (s) => String(s || '')
+    .replace(/```[a-zA-Z]*\n?/g, ' ')
+    .replace(/[#*`_>~|]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+
+  // Prioritize credentials / SSH / access section so hosts, IPs, URLs & auth keywords stay indexed
+  const credMatch = withoutFm.match(/(^##+\s*[^\r\n]*(?:credencial|acceso|ssh|servidor|conexi[oó]n|entorno|auth|backoffice)[^\r\n]*\r?\n[\s\S]*?)(?=\r?\n##\s|\r?\n---|$)/im);
+  const intro = cleanText(withoutFm).slice(0, 420);
+  if (credMatch) {
+    const credClean = cleanText(credMatch[1]).slice(0, 520);
+    if (credClean && !intro.toLowerCase().includes(credClean.slice(0, 40).toLowerCase())) {
+      return `${credClean} ${intro}`.trim().slice(0, maxLen);
+    }
+  }
+  return cleanText(withoutFm).slice(0, maxLen);
+}
+
+function parseSkillFileFast(fp, fileName) {
+  try {
+    const txt = fs.readFileSync(fp, 'utf8');
+    const stat = fs.statSync(fp);
+    const nameMatch = txt.match(/^title:\s*"Skill:\s*([^"\r\n]+)"/m)
+      || txt.match(/^#+\s*Skill:\s*\[\[([^\]]+)\]\]/m)
+      || txt.match(/^#+\s*Skill:\s*([^\r\n(]+)/m)
+      || txt.match(/^skill:\s*["']?([^"'\r\n]+)["']?/m);
+    const name = nameMatch ? nameMatch[1].trim() : fileName.replace(/\.md$/, '').replace(/^\[Proyecto\]\s*/, '');
+    const scopeMatch = txt.match(/^scope:\s*["']?(\w+)["']?/m);
+    const scope = scopeMatch ? scopeMatch[1].trim() : 'global';
+    const projMatch = txt.match(/^project:\s*["']?([^"'\r\n]+)["']?/m)
+      || txt.match(/>\s*-\s*\*\*Proyecto\*\*:\s*`?([^`\r\n]+)`?/i);
+    const project = projMatch ? projMatch[1].trim() : '';
+    const descMatch = txt.match(/>\s*-\s*\*\*Descripci[oó]n\*\*:\s*([^\r\n]+)/i);
+    let description = descMatch ? descMatch[1].trim() : '';
+    if (!description || /^[>|][+-]?$/.test(description) || /^sin descripci[oó]n$/i.test(description)) {
+      description = extractSkillBodyExcerptFast(txt, 180);
+    }
+    const bodyExcerpt = extractSkillBodyExcerptFast(txt, 900);
+    return {
+      name,
+      scope,
+      project: project || undefined,
+      description: description.slice(0, 180),
+      bodyExcerpt,
+      relPath: `01_Skills/${fileName}`,
+      updated: stat.mtime.toISOString().split('T')[0],
+    };
+  } catch (e) {
+    return null;
+  }
+}
+
+function deduplicateSkillsListFast(skillsList) {
+  if (!Array.isArray(skillsList) || skillsList.length === 0) return [];
+  const byName = new Map();
+  for (const s of skillsList) {
+    if (!s || !s.name) continue;
+    const key = String(s.name).toLowerCase().trim();
+    const isCanonical = String(s.relPath || '').startsWith('01_Skills/');
+    const existing = byName.get(key);
+    if (!existing) {
+      byName.set(key, { ...s });
+      continue;
+    }
+    const existingCanonical = String(existing.relPath || '').startsWith('01_Skills/');
+    if (isCanonical && !existingCanonical) {
+      byName.set(key, {
+        ...s,
+        project: s.project || existing.project,
+        bodyExcerpt: s.bodyExcerpt || existing.bodyExcerpt,
+      });
+    } else {
+      if (!existing.project && s.project) existing.project = s.project;
+      if (!existing.bodyExcerpt && s.bodyExcerpt) existing.bodyExcerpt = s.bodyExcerpt;
+      if ((!existing.description || /^[>|][+-]?$/.test(existing.description)) && s.description && !/^[>|][+-]?$/.test(s.description)) {
+        existing.description = s.description;
+      }
+    }
+  }
+  return [...byName.values()];
+}
+
 function loadContextManifestFast(vaultPath) {
   if (!vaultPath) return null;
   const manifestPath = path.join(vaultPath, 'context-manifest.json');
@@ -515,6 +604,49 @@ function loadContextManifestFast(vaultPath) {
         manifest = { memories: [...byRel.values()], skills: [], blueprints: [], projects: [], sessions: [] };
       } else if (changed) {
         manifest = { ...manifest, memories: [...byRel.values()] };
+      }
+    } catch (e) {}
+  }
+
+  // Freshness overlay for 01_Skills/ (<2ms stat check) + deduplication
+  const skillsDir = path.join(vaultPath, '01_Skills');
+  if (fs.existsSync(skillsDir)) {
+    try {
+      const baseSkills = (manifest && Array.isArray(manifest.skills)) ? deduplicateSkillsListFast(manifest.skills) : [];
+      const byRel = new Map(baseSkills.map((s) => [s.relPath, s]));
+      const diskFiles = fs.readdirSync(skillsDir).filter((f) => f.endsWith('.md') && !f.startsWith('00'));
+      const diskRels = new Set();
+      let changed = manifest && Array.isArray(manifest.skills) && baseSkills.length !== manifest.skills.length;
+
+      for (const f of diskFiles) {
+        const rel = `01_Skills/${f}`;
+        diskRels.add(rel);
+        const fp = path.join(skillsDir, f);
+        let mtime = 0;
+        try { mtime = fs.statSync(fp).mtimeMs; } catch (e) { continue; }
+        const cur = byRel.get(rel);
+        if (!cur || mtime > manifestMtime + 500) {
+          const parsed = parseSkillFileFast(fp, f);
+          if (parsed) {
+            if (cur && cur.project && !parsed.project) parsed.project = cur.project;
+            byRel.set(rel, parsed);
+            changed = true;
+          }
+        }
+      }
+
+      for (const rel of [...byRel.keys()]) {
+        if (rel.startsWith('01_Skills/') && !diskRels.has(rel)) {
+          byRel.delete(rel);
+          changed = true;
+        }
+      }
+
+      const finalSkills = deduplicateSkillsListFast([...byRel.values()]);
+      if (!manifest) {
+        manifest = { memories: [], skills: finalSkills, blueprints: [], projects: [], sessions: [] };
+      } else if (changed) {
+        manifest = { ...manifest, skills: finalSkills };
       }
     } catch (e) {}
   }
@@ -605,12 +737,27 @@ function tokenizeQueryFast(text) {
   return out;
 }
 
+function matchesWholeEntityFast(queryNorm, entityRaw) {
+  const norm = stripAccents(String(entityRaw || '')).toLowerCase().trim();
+  if (!norm || norm.length < 3 || STOPWORDS.has(norm)) return false;
+  const escaped = norm.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/[-_]+/g, '[-_\\s]+');
+  const re = new RegExp(`(?:^|[^a-z0-9])${escaped}(?:$|[^a-z0-9])`);
+  return re.test(queryNorm);
+}
+
 function recallMemoriesFast(vaultPath, queryText, options = {}) {
   const qTokens = tokenizeQueryFast(queryText);
   if (qTokens.length === 0) return [];
 
   const manifest = loadContextManifestFast(vaultPath);
-  if (!manifest || !Array.isArray(manifest.memories) || manifest.memories.length === 0) {
+  const memList = (manifest && Array.isArray(manifest.memories)) ? manifest.memories : [];
+  const skillList = (manifest && Array.isArray(manifest.skills) && options.includeSkills !== false)
+    ? deduplicateSkillsListFast(manifest.skills)
+    : [];
+  const bpList = (manifest && Array.isArray(manifest.blueprints) && options.includeBlueprints !== false)
+    ? manifest.blueprints
+    : [];
+  if (!manifest || (memList.length + skillList.length + bpList.length) === 0) {
     return [];
   }
 
@@ -623,11 +770,59 @@ function recallMemoriesFast(vaultPath, queryText, options = {}) {
   const aliasSet = new Set(rawAliases);
   const aliasSlugs = new Set(rawAliases.map(normalizeSlug).filter((s) => s.length >= 2));
 
+  const queryNorm = stripAccents(String(queryText || '')).toLowerCase();
+  const hasOperationalIntent = OPERATIONAL_INTENT_RE.test(queryNorm);
+
+  // Detect projects/environments explicitly named in the user prompt (even 3-4 chars like beta/crm/mdm/erp/vnc)
+  const explicitProjects = new Set();
+  const explicitProjectSlugs = new Set();
+  const projectCandidates = new Set([
+    ...((Array.isArray(manifest.projects) ? manifest.projects : []).map((p) => String(p || '').trim())),
+    ...skillList.map((s) => String(s.project || '').trim()),
+    ...skillList.map((s) => String(s.name || '').trim()),
+  ]);
+  for (const cand of projectCandidates) {
+    if (!cand) continue;
+    if (matchesWholeEntityFast(queryNorm, cand)) {
+      const low = cand.toLowerCase();
+      explicitProjects.add(low);
+      const sl = normalizeSlug(low);
+      if (sl.length >= 3) explicitProjectSlugs.add(sl);
+    }
+  }
+
+  const skillDocs = skillList.map((s) => {
+    const cleanDesc = (s.description && !/^[>|][+-]?$/.test(s.description)) ? s.description : '';
+    const sTags = [String(s.name || '').toLowerCase()];
+    if (s.project) sTags.push(String(s.project).toLowerCase());
+    return {
+      _kind: 'skill',
+      skillName: s.name,
+      scope: s.scope || 'global',
+      title: s.name,
+      project: s.project || '',
+      summary: cleanDesc,
+      takeaway: '',
+      tags: sTags,
+      links: [],
+      bodyExcerpt: s.bodyExcerpt || cleanDesc,
+      relPath: s.relPath || '',
+      updated: s.updated || '',
+    };
+  });
+
   const corpus = [
-    ...(manifest.memories || []),
-    ...(options.includeBlueprints === false ? [] : (manifest.blueprints || [])),
+    ...skillDocs,
+    ...memList.map((m) => ({ ...m, _kind: 'memory' })),
+    ...bpList.map((b) => ({ ...b, _kind: 'blueprint' })),
   ];
-  const docs = corpus.filter((m) => m && m.title && !excludeSet.has(String(m.title).toLowerCase()));
+  const docs = corpus.filter((m) => {
+    if (!m || !m.title) return false;
+    const tLow = String(m.title).toLowerCase();
+    if (excludeSet.has(tLow)) return false;
+    if (m._kind === 'skill' && excludeSet.has(`skill:${tLow}`)) return false;
+    return true;
+  });
   if (docs.length === 0) return [];
 
   // Build normalized searchable fields & stemmed query matchers
@@ -691,16 +886,39 @@ function recallMemoriesFast(vaultPath, queryText, options = {}) {
       score += idf * tfWeight;
     }
 
-    if (matchedTerms === 0) continue;
-
-    // Require strong relevance: >=2 distinct query terms OR 1 rare, specific title/tag hit
-    const strongSingle = matchedTerms === 1 && titleOrTagHits > 0 && maxMatchedTokLen >= 5 && minMatchedDf <= 2 && score >= 6.0;
-    const strongMulti = matchedTerms >= 2 && score >= 4.5;
-    if (!strongSingle && !strongMulti) continue;
-
+    const isSkill = d.m._kind === 'skill';
+    const isExactSkillName = isSkill && matchesWholeEntityFast(queryNorm, d.m.skillName || d.m.title);
     const mProj = (d.m.project || '').toLowerCase().trim();
     const isSameProject = aliasSet.size > 0 && matchesAnyAlias(mProj, aliasSet, aliasSlugs);
-    if (isSameProject) score *= 1.6;
+    const isExplicitNamedProject = explicitProjects.size > 0 && (
+      matchesAnyAlias(mProj, explicitProjects, explicitProjectSlugs)
+      || (isSkill && matchesAnyAlias(d.m.skillName || d.m.title, explicitProjects, explicitProjectSlugs))
+    );
+
+    if (isExactSkillName) {
+      score += 9.5;
+      if (hasOperationalIntent || d.m.scope === 'project') score += 3.5;
+      if (matchedTerms === 0) matchedTerms = 1;
+      titleOrTagHits++;
+    } else if (isSkill && isExplicitNamedProject && hasOperationalIntent && matchedTerms > 0) {
+      score += 4.5;
+    }
+
+    if (matchedTerms === 0) continue;
+
+    // Require strong relevance: exact vault skill name OR >=2 distinct query terms OR 1 rare, specific title/tag hit
+    const strongExactSkill = isExactSkillName;
+    const strongNamedProjectSkill = isSkill && isExplicitNamedProject && hasOperationalIntent && score >= 5.5;
+    const strongSingle = matchedTerms === 1 && titleOrTagHits > 0 && maxMatchedTokLen >= 5 && minMatchedDf <= 2 && score >= 6.0;
+    const strongMulti = matchedTerms >= 2 && score >= 4.5;
+    if (!strongExactSkill && !strongNamedProjectSkill && !strongSingle && !strongMulti) continue;
+
+    if (isSameProject) {
+      score *= 1.6;
+    } else if (isExplicitNamedProject) {
+      score *= (isSkill && hasOperationalIntent) ? 1.45 : 1.15;
+    }
+
     if (d.m.updated) {
       const ms = Date.parse(d.m.updated);
       if (!Number.isNaN(ms)) {
@@ -715,8 +933,8 @@ function recallMemoriesFast(vaultPath, queryText, options = {}) {
       const existingCount = d.m.referencedPaths.filter((rel) => fs.existsSync(path.join(wsCheckRoot, rel))).length;
       if (existingCount === 0) score *= 0.5;
     }
-    // Penalize unrelated project memories unless the match is very strong
-    if (aliasSet.size > 0 && mProj && !isSameProject && score < 8.5) continue;
+    // Penalize unrelated project notes unless explicitly named in prompt or match is very strong
+    if (aliasSet.size > 0 && mProj && !isSameProject && !isExplicitNamedProject && !isExactSkillName && score < 8.5) continue;
 
     // Extract focused context snippet around matched term in bodyExcerpt
     let snippet = '';
@@ -731,6 +949,8 @@ function recallMemoriesFast(vaultPath, queryText, options = {}) {
     }
 
     scored.push({
+      kind: d.m._kind || 'memory',
+      skillName: isSkill ? (d.m.skillName || d.m.title) : undefined,
       title: d.m.title,
       project: d.m.project || '',
       takeaway: d.m.takeaway || '',
@@ -749,6 +969,7 @@ function recallMemoriesFast(vaultPath, queryText, options = {}) {
     const byTitle = new Map();
     const backlinks = new Map();
     for (const d of prepared) {
+      if (d.m._kind === 'skill') continue;
       const k = d.m.title.toLowerCase().trim();
       byTitle.set(k, d.m);
       for (const lnk of d.m.links || []) {
@@ -759,28 +980,31 @@ function recallMemoriesFast(vaultPath, queryText, options = {}) {
       }
     }
 
-    const seed = scored[0];
-    const seedKey = seed.title.toLowerCase().trim();
-    const neighborKeys = new Set([
-      ...(seed.links || []).map((l) => String(l || '').toLowerCase().trim()),
-      ...(backlinks.get(seedKey) || []),
-    ]);
-    for (const nk of neighborKeys) {
-      if (scored.length >= limit) break;
-      const nb = byTitle.get(nk);
-      if (!nb || scoredTitles.has(nb.title.toLowerCase())) continue;
-      const nbProj = (nb.project || '').toLowerCase().trim();
-      if (aliasSet.size > 0 && nbProj && !matchesAnyAlias(nbProj, aliasSet, aliasSlugs)) continue;
-      scoredTitles.add(nb.title.toLowerCase());
-      scored.push({
-        title: nb.title,
-        project: nb.project || '',
-        takeaway: nb.takeaway || '',
-        summary: (nb.summary || '').replace(/\s+/g, ' ').trim(),
-        relPath: nb.relPath || '',
-        viaGraph: seed.title,
-        score: Math.round(seed.score * 0.45 * 100) / 100,
-      });
+    const seed = scored.find((s) => s.kind !== 'skill');
+    if (seed) {
+      const seedKey = seed.title.toLowerCase().trim();
+      const neighborKeys = new Set([
+        ...(seed.links || []).map((l) => String(l || '').toLowerCase().trim()),
+        ...(backlinks.get(seedKey) || []),
+      ]);
+      for (const nk of neighborKeys) {
+        if (scored.length >= limit) break;
+        const nb = byTitle.get(nk);
+        if (!nb || scoredTitles.has(nb.title.toLowerCase())) continue;
+        const nbProj = (nb.project || '').toLowerCase().trim();
+        if (aliasSet.size > 0 && nbProj && !matchesAnyAlias(nbProj, aliasSet, aliasSlugs) && !matchesAnyAlias(nbProj, explicitProjects, explicitProjectSlugs)) continue;
+        scoredTitles.add(nb.title.toLowerCase());
+        scored.push({
+          kind: nb._kind || 'memory',
+          title: nb.title,
+          project: nb.project || '',
+          takeaway: nb.takeaway || '',
+          summary: (nb.summary || '').replace(/\s+/g, ' ').trim(),
+          relPath: nb.relPath || '',
+          viaGraph: seed.title,
+          score: Math.round(seed.score * 0.45 * 100) / 100,
+        });
+      }
     }
   }
 
