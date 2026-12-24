@@ -48,8 +48,12 @@ function resolveWorkspaceRoot(startPath) {
     }
   } catch (e) {}
 
+  const homeNorm = path.resolve(os.homedir()).replace(/\\/g, '/').toLowerCase();
   let checkDir = current;
   while (checkDir) {
+    const checkNorm = path.resolve(checkDir).replace(/\\/g, '/').toLowerCase();
+    // Never climb into user home (~/.agents is global, not a project root)
+    if (checkNorm === homeNorm || checkNorm === path.resolve(os.tmpdir()).replace(/\\/g, '/').toLowerCase()) break;
     if (fs.existsSync(path.join(checkDir, '.agents'))) {
       return checkDir;
     }
@@ -660,31 +664,47 @@ ${rawContent}
     fs.writeFileSync(legacySkillFile, finalMarkdown, 'utf8');
   } catch (e) {}
 
-  // Also sync to Antigravity global skills
+  // Also sync to Antigravity global skills (keep frontmatter description cache-immutable:
+  // never put mutable Version: X.Y in description, or mid-session skill saves invalidate Prompt Cache!)
   try {
     const globalSkillDir = path.join(os.homedir(), '.gemini', 'config', 'skills', safeName);
     if (!fs.existsSync(globalSkillDir)) {
       fs.mkdirSync(globalSkillDir, { recursive: true });
     }
     const skillMdPath = path.join(globalSkillDir, 'SKILL.md');
-    const skillDesc = options.description || `Playbook operativo Hermes: ${safeName}`;
+    let existingDesc = '';
+    if (fs.existsSync(skillMdPath) && !options.description) {
+      const prev = fs.readFileSync(skillMdPath, 'utf8');
+      const dM = prev.match(/^description:\s*>\r?\n\s+([^\r\n]+)/m) || prev.match(/^description:\s*([^\r\n]+)/m);
+      if (dM) existingDesc = dM[1].replace(/\.\s*Version:\s*[0-9.]+/i, '').trim();
+    }
+    const baseDesc = options.description || existingDesc || `Playbook operativo Hermes: ${safeName}`;
+    const trigLabel = Array.isArray(triggers) ? triggers.join(', ') : safeName;
+    const descLine = baseDesc.includes('Triggers:') ? baseDesc : `${baseDesc}. Triggers: ${trigLabel}.`;
     const antigravitySkillMd = `---
 name: ${safeName}
 description: >
-  ${skillDesc}. Version: ${version}. Triggers: ${Array.isArray(triggers) ? triggers.join(', ') : safeName}.
+  ${descLine}
 ---
 
 ${finalMarkdown}
 `;
-    fs.writeFileSync(skillMdPath, antigravitySkillMd, 'utf8');
+    writeFileIfChanged(skillMdPath, antigravitySkillMd);
   } catch (e) {}
+
+  const sizeKB = Math.round((Buffer.byteLength(finalMarkdown, 'utf8') / 1024) * 10) / 10;
+  const bloatWarning = sizeKB > 12
+    ? `AVISO: Skill "${safeName}" pesa ${sizeKB} KB (>12 KB). Mover historicos/changelogs a obsidian_save_memory y dejar aqui solo reglas y procedimientos activos.`
+    : null;
 
   return {
     isError: false,
     skillName: safeName,
     version,
+    sizeKB,
+    ...(bloatWarning ? { bloatWarning } : {}),
     path: targetFile,
-    message: `Skill "${safeName}" guardada en 01_Skills/ (v${version}). Disponible en Antigravity y Obsidian.`,
+    message: `Skill "${safeName}" guardada en 01_Skills/ (v${version}, ${sizeKB} KB). Disponible en Antigravity y Obsidian.${bloatWarning ? ' ' + bloatWarning : ''}`,
   };
 }
 
@@ -2071,6 +2091,17 @@ function consolidateVault(vaultPath, options = {}) {
     buildContextManifest,
     listNativeKnowledgeItems,
     resolveWorkspaceRoot,
+    getAntigravityPaths,
+  }, options);
+}
+
+function compactSkill(vaultPath, skillName, options = {}) {
+  return vaultHygiene.compactSkill(vaultPath, skillName, {
+    ensureVaultStructure,
+    saveNewMemory,
+    buildContextManifest,
+    getAntigravityPaths,
+    resolveWorkspaceRoot,
   }, options);
 }
 
@@ -2133,7 +2164,26 @@ function saveNewMemory(vaultPath, memoryData) {
   }
 
   const projectFrontmatter = memoryData.project ? `project: "${memoryData.project}"\n` : '';
-  const takeawayClean = memoryData.takeaway ? String(memoryData.takeaway).replace(/[\r\n"]+/g, ' ').trim().slice(0, 160) : '';
+  // Guarantee every memory has a concise takeaway for 1-line PreInvocation recall
+  const deriveTakeaway = () => {
+    const rawSource = memoryData.takeaway || memoryData.summary || '';
+    let candidate = String(rawSource).replace(/[\r\n"`*#]+/g, ' ').replace(/\s+/g, ' ').trim();
+    if (candidate.length < 16 && memoryData.content) {
+      const firstUseful = String(memoryData.content)
+        .split(/\r?\n/)
+        .map((l) => l.replace(/^[-*•>\d.)#\s]+/, '').replace(/[`*"[\]]/g, '').trim())
+        .find((l) => l.length >= 20 && !/^---/.test(l));
+      if (firstUseful) candidate = firstUseful;
+    }
+    if (!candidate) candidate = String(title);
+    if (candidate.length > 148) {
+      const cut = candidate.slice(0, 148);
+      const sp = cut.lastIndexOf(' ');
+      candidate = (sp > 90 ? cut.slice(0, sp) : cut).trimEnd() + '...';
+    }
+    return candidate;
+  };
+  const takeawayClean = deriveTakeaway();
   const takeawayFrontmatter = takeawayClean ? `takeaway: "${takeawayClean}"\n` : '';
   const content = `---
 title: "${title}"
@@ -3211,6 +3261,105 @@ ${tableRows}
   return { indexPath: indexFile, count: projects.length, projects };
 }
 
+const REPO_MAP_SKIP_DIRS = new Set([
+  'node_modules', '.git', '.agents', '.agent', 'dist', 'build', 'out', 'coverage',
+  '.next', '.nuxt', 'vendor', '__pycache__', '.venv', 'venv', '.vscode', '.idea',
+  'target', 'bin', 'obj', 'tmp', 'temp', 'logs', 'data', 'backups', '99_Archivo',
+]);
+const REPO_MAP_CODE_EXT_RE = /\.(?:js|mjs|cjs|ts|tsx|jsx|py|rs|go|php|rb|java|kt|cs|vue|svelte|sql|sh|ps1|css|scss)$/i;
+const REPO_MAP_ENTRY_RE = /^(?:main|index|app|server|extension|cli|mcp-server|manage|wsgi|asgi)\.(?:ts|tsx|js|mjs|py|rs|go|php)$/i;
+
+function buildRepoMapFast(workspaceRoot) {
+  const result = { modules: [], entrypoints: [], commands: [], markdownLines: [] };
+  if (!workspaceRoot || !fs.existsSync(workspaceRoot)) return result;
+
+  const dirCounts = new Map();
+  const entrypoints = [];
+  const commands = [];
+  const seenCmds = new Set();
+  const addCmd = (label, cmd) => {
+    const key = `${label}:${cmd}`;
+    if (seenCmds.has(key) || commands.length >= 6) return;
+    seenCmds.add(key);
+    commands.push({ label, cmd });
+  };
+
+  const inspectPkgScripts = (pkgDir, relPrefix) => {
+    const pkgPath = path.join(pkgDir, 'package.json');
+    if (!fs.existsSync(pkgPath)) return;
+    try {
+      const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf8'));
+      const scripts = pkg && pkg.scripts && typeof pkg.scripts === 'object' ? pkg.scripts : {};
+      const runPrefix = relPrefix ? `(en ${relPrefix}) ` : '';
+      for (const k of ['test', 'build', 'dev', 'start', 'doctor', 'deploy']) {
+        if (typeof scripts[k] === 'string' && scripts[k].trim()) {
+          const cmd = k === 'test' ? 'npm test' : `npm run ${k}`;
+          addCmd(k, `${runPrefix}${cmd}`);
+        }
+      }
+    } catch (e) {}
+  };
+
+  inspectPkgScripts(workspaceRoot, '');
+
+  const walk = (dir, relDir, depth) => {
+    if (depth > 3) return;
+    let ents;
+    try {
+      ents = fs.readdirSync(dir, { withFileTypes: true });
+    } catch (e) {
+      return;
+    }
+    let codeFilesHere = 0;
+    for (const ent of ents) {
+      if (ent.name.startsWith('.') && ent.name !== '.env.example') continue;
+      const full = path.join(dir, ent.name);
+      const rel = relDir ? `${relDir}/${ent.name}` : ent.name;
+      if (ent.isDirectory()) {
+        if (REPO_MAP_SKIP_DIRS.has(ent.name)) continue;
+        if (depth <= 1) inspectPkgScripts(full, rel);
+        walk(full, rel, depth + 1);
+      } else if (ent.isFile()) {
+        if (REPO_MAP_CODE_EXT_RE.test(ent.name)) {
+          codeFilesHere++;
+          if (REPO_MAP_ENTRY_RE.test(ent.name) && entrypoints.length < 6 && !/\.spec\.|\.test\./i.test(ent.name)) {
+            entrypoints.push(rel);
+          }
+          if (/^deploy[-_.].*\.(?:py|mjs|js|sh|ps1)$/i.test(ent.name)) {
+            const runner = ent.name.endsWith('.py') ? 'python' : (ent.name.endsWith('.sh') ? 'bash' : 'node');
+            addCmd('deploy', `${runner} ${rel}`);
+          }
+        }
+      }
+    }
+    if (relDir && codeFilesHere > 0) {
+      const bucket = relDir.split('/').slice(0, 3).join('/');
+      dirCounts.set(bucket, (dirCounts.get(bucket) || 0) + codeFilesHere);
+    }
+  };
+
+  walk(workspaceRoot, '', 0);
+
+  result.modules = [...dirCounts.entries()]
+    .sort((a, b) => b[1] - a[1])
+    .slice(0, 6)
+    .map(([dir, count]) => ({ dir, count }));
+  result.entrypoints = entrypoints.slice(0, 6);
+  result.commands = commands.slice(0, 5);
+
+  if (result.modules.length > 0) {
+    result.markdownLines.push(`- **Módulos**: ${result.modules.map((m) => `\`${m.dir}\` (${m.count}f)`).join(', ')}`);
+  }
+  if (result.entrypoints.length > 0) {
+    result.markdownLines.push(`- **Entrypoints**: ${result.entrypoints.map((e) => `\`${e}\``).join(', ')}`);
+  }
+  if (result.commands.length > 0) {
+    result.markdownLines.push(`- **Comandos**: ${result.commands.map((c) => `${c.label}: \`${c.cmd}\``).join(' | ')}`);
+  }
+
+  return result;
+}
+
 function syncProject(vaultPath, workspaceRoot, options = {}) {
   if (!workspaceRoot || !fs.existsSync(workspaceRoot)) return null;
 
@@ -3225,23 +3374,42 @@ function syncProject(vaultPath, workspaceRoot, options = {}) {
   const workFile = path.join(hermesProjFolder, 'WORKFLOW.md');
   const now = new Date().toISOString().split('T')[0];
   const associatedSkill = findAssociatedSkill(projectName, workspaceRoot, vaultPath);
+  const repoMap = buildRepoMapFast(workspaceRoot);
 
+  let existingAliasesLine = '';
   let existingRules = '';
   let existingAntiPatterns = '';
+  let existingHotspots = '';
+  let existingSkillsSection = '';
   if (fs.existsSync(archFile)) {
     try {
       const ex = fs.readFileSync(archFile, 'utf8');
-      const rM = ex.match(/##\s*(?:Reglas y Condiciones Obligatorias(?: del Proyecto)?)[^\r\n]*\r?\n([\s\S]*?)(?:---|\n##|$)/i);
+      const alM = ex.match(/^(aliases:\s*[^\r\n]+)$/m);
+      if (alM) existingAliasesLine = `${alM[1].trim()}\n`;
+      const rM = ex.match(/##\s*(?:Reglas y Condiciones Obligatorias(?: del Proyecto)?)[^\r\n]*\r?\n([\s\S]*?)(?:\r?\n---|\r?\n##\s|$)/i);
       if (rM && rM[1].trim() && !rM[1].includes('<!--')) existingRules = rM[1].trim();
-      const apM = ex.match(/##\s*(?:Anti-Patrones y Trampas Prohibidas(?: del Proyecto)?)[^\r\n]*\r?\n([\s\S]*?)(?:---|\n##|$)/i);
+      const apM = ex.match(/##\s*(?:Anti-Patrones y Trampas Prohibidas(?: del Proyecto)?)[^\r\n]*\r?\n([\s\S]*?)(?:\r?\n---|\r?\n##\s|$)/i);
       if (apM && apM[1].trim() && !apM[1].includes('<!--')) existingAntiPatterns = apM[1].trim();
+      const hsM = ex.match(/##\s*Hotspots Activos[^\r\n]*\r?\n([\s\S]*?)(?:\r?\n---|\r?\n##\s|$)/i);
+      if (hsM && hsM[1].trim() && !hsM[1].includes('<!--')) existingHotspots = hsM[1].trim();
+      const skM = ex.match(/##\s*Skills del Proyecto[^\r\n]*\r?\n([\s\S]*?)(?:\r?\n---|\r?\n##\s|$)/i);
+      if (skM && skM[1].trim()) existingSkillsSection = skM[1].trim();
     } catch (e) {}
   }
 
   const skillLink = associatedSkill !== '—' ? `[[${associatedSkill}]]` : '—';
+  const repoMapBlock = repoMap.markdownLines.length > 0
+    ? `\n## Mapa del Código\n${repoMap.markdownLines.join('\n')}\n`
+    : '';
+  const hotspotsBlock = existingHotspots
+    ? `\n## Hotspots Activos\n${existingHotspots}\n`
+    : '';
+  const skillsBlock = existingSkillsSection
+    ? `\n## Skills del Proyecto\n${existingSkillsSection}\n`
+    : '';
 
   const archContent = `---
-project: "${projectName}"
+${existingAliasesLine}project: "${projectName}"
 type: hermes-architecture
 updated: ${now}
 stack: "${detected.stack}"
@@ -3256,7 +3424,7 @@ stack: "${detected.stack}"
 - **Versión**: \`${detected.version}\`
 - **Dependencias clave**: ${detected.dependencies.slice(0, 15).map(d => '`' + d + '`').join(', ') || 'Ninguna'}
 - **Skill Asociada**: ${skillLink}
-
+${repoMapBlock}${hotspotsBlock}
 ## Decisiones de Diseño y Estructura
 ${detected.description || `Proyecto en desarrollo (${detected.stack})`}
 
@@ -3265,7 +3433,7 @@ ${existingRules || '<!-- Reglas operativas y condiciones obligatorias para este 
 
 ## Anti-Patrones y Trampas Prohibidas del Proyecto
 ${existingAntiPatterns || '<!-- Trampas técnicas, errores a evitar y prácticas prohibidas en este repositorio -->'}
-`;
+${skillsBlock}`;
 
   fs.writeFileSync(archFile, archContent, 'utf8');
 
@@ -5840,6 +6008,7 @@ module.exports = {
   listNativeKnowledgeItems,
   syncTeamKnowledge,
   consolidateVault,
+  compactSkill,
   saveNewMemory,
   saveSkill,
   createSkill,
@@ -5851,6 +6020,7 @@ module.exports = {
   listRules,
   viewRule,
   syncProject,
+  buildRepoMapFast,
   detectWorkspaceStack,
   syncProjectsIndex,
   getProjectsRegistry,

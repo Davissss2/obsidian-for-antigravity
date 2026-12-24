@@ -14,7 +14,7 @@ Conecta tu boveda local de [Obsidian](https://obsidian.md) con Antigravity AI si
 
 ---
 
-## Que incluye (v1.14.6)
+## Que incluye (v1.15.0)
 
 - **100% Local (Zero Cloud / Zero API Keys):** Todo vive en archivos Markdown estandar dentro de tu Vault de Obsidian.
 - **MCP App Nativa en Antigravity App 2.0 (`ui://obsidian/hub.html`):** Panel interactivo `Obsidian Brain` en el panel lateral (`aux_pane`) y sidebar (`global`) con grafo canvas, buscador/creador de memorias, antipatrones, higiene, scope pool y boton "Attach to Prompt" (`ui/update-model-context`).
@@ -26,7 +26,7 @@ Conecta tu boveda local de [Obsidian](https://obsidian.md) con Antigravity AI si
   - `Stop`: extrae resumen real del turno (sin prompts recortados ni duplicados consecutivos), rutas relativas limpias e ignora directorios home/vault.
 - **Consolidacion e Higiene (`obsidian_consolidate` / `npm run consolidate`):** Detecta duplicados (Jaccard), rutas rotas del proyecto, huerfanas antiguas y solapes con KIs nativos, archivando de forma segura en `99_Archivo/Memorias/`.
 - **Pool de Skills y MCPs con Cero Tokens (`obsidian_workspace_scope`):** Mueve skills y MCPs especificos a `~/.gemini/skill-pool/` y `~/.gemini/plugin-pool/` y montalos solo en la carpeta donde aplican.
-- **19 Herramientas MCP Canonicas + CLI `doctor`:** Diagnostico instantaneo con `npm run doctor` (incluyendo KIs nativos e higiene).
+- **4 Herramientas MCP Ultra-Finas (`-61.5%` tokens de schema) + Zero-Scan Memory (`Mapa:` + Hotspots vivos + File-Pointer Recall) + Proteccion de cuota en skills (>12 KB, duplicadas y `compact_skill` 1-clic) + CLI `doctor`:** Diagnostico instantaneo con `npm run doctor`. *(Todos los nombres de tools anteriores siguen siendo retrocompatibles.)*
 - **Respaldo Cifrado `.agvault` (AES-256-GCM + scrypt + gzip)** y auto-commit Git opcional del vault.
 
 ---
@@ -42,14 +42,14 @@ node install-plugin.js
 npm run doctor
 ```
 
-O descarga directa sin `git`: descomprime [`antigravity-obsidian-plugin-1.14.6.zip`](antigravity-obsidian-plugin-1.14.6.zip) dentro de `~/.gemini/config/plugins/`.
+O descarga directa sin `git`: descomprime [`antigravity-obsidian-plugin-1.15.0.zip`](antigravity-obsidian-plugin-1.15.0.zip) dentro de `~/.gemini/config/plugins/`.
 
 ### Extension IDE (VSIX / Open VSX)
 
 ```bash
 ovsx install Davissss2.obsidian-for-antigravity
 # o desde el paquete local:
-code --install-extension obsidian-for-antigravity-1.14.6.vsix
+code --install-extension obsidian-for-antigravity-1.15.0.vsix
 ```
 
 ---

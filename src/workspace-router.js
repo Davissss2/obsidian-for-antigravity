@@ -52,6 +52,7 @@ function loadHookState(conversationId) {
       transcriptPath: typeof parsed.transcriptPath === 'string' ? parsed.transcriptPath : '',
       transcriptByteOffset: typeof parsed.transcriptByteOffset === 'number' ? parsed.transcriptByteOffset : 0,
       lastCheckpointStepIdx: typeof parsed.lastCheckpointStepIdx === 'number' ? parsed.lastCheckpointStepIdx : 0,
+      lastCheckpointByteOffset: typeof parsed.lastCheckpointByteOffset === 'number' ? parsed.lastCheckpointByteOffset : 0,
       lastCheckpointAt: typeof parsed.lastCheckpointAt === 'number' ? parsed.lastCheckpointAt : 0,
       lastCheckpointFilesHash: parsed.lastCheckpointFilesHash || '',
     };
@@ -65,6 +66,7 @@ function loadHookState(conversationId) {
     transcriptPath: '',
     transcriptByteOffset: 0,
     lastCheckpointStepIdx: 0,
+    lastCheckpointByteOffset: 0,
     lastCheckpointAt: 0,
     lastCheckpointFilesHash: '',
   };
@@ -104,8 +106,8 @@ function saveHookState(conversationId, state) {
   try {
     const dir = getHookStateDir();
     if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
-    pruneOldHookStates(7, false);
     const fp = getHookStatePath(conversationId);
+    if (!fs.existsSync(fp)) pruneOldHookStates(7, false);
     fs.writeFileSync(fp, JSON.stringify({
       lastPromptHash: state.lastPromptHash || '',
       firedTriggers: dedupeStrings(state.firedTriggers || []),
@@ -117,6 +119,7 @@ function saveHookState(conversationId, state) {
       transcriptPath: typeof state.transcriptPath === 'string' ? state.transcriptPath : '',
       transcriptByteOffset: typeof state.transcriptByteOffset === 'number' ? state.transcriptByteOffset : 0,
       lastCheckpointStepIdx: typeof state.lastCheckpointStepIdx === 'number' ? state.lastCheckpointStepIdx : 0,
+      lastCheckpointByteOffset: typeof state.lastCheckpointByteOffset === 'number' ? state.lastCheckpointByteOffset : 0,
       lastCheckpointAt: typeof state.lastCheckpointAt === 'number' ? state.lastCheckpointAt : 0,
       lastCheckpointFilesHash: state.lastCheckpointFilesHash || '',
       updatedAt: Date.now(),
@@ -227,6 +230,29 @@ function loadRoutesConfig() {
   return empty;
 }
 
+function hasActiveSkillGate(cfg) {
+  const routes = Array.isArray(cfg && cfg.routes) ? cfg.routes : [];
+  const triggers = Array.isArray(cfg && cfg.triggers) ? cfg.triggers : [];
+  return routes.some((r) => r && r.enabled !== false && r.enforceSkillRead === true)
+    || triggers.some((t) => t && t.enabled !== false && t.enforceBeforeEdit === true);
+}
+
+function syncSkillGateHookEnabled(cfg) {
+  try {
+    const hooksPath = path.join(getConfigDir(), 'plugins', 'antigravity-obsidian', 'hooks.json');
+    if (!fs.existsSync(hooksPath)) return false;
+    const hooks = JSON.parse(fs.readFileSync(hooksPath, 'utf8'));
+    if (!hooks || !hooks['obsidian-skill-gate']) return false;
+    const desired = hasActiveSkillGate(cfg);
+    if (hooks['obsidian-skill-gate'].enabled === desired) return false;
+    hooks['obsidian-skill-gate'].enabled = desired;
+    fs.writeFileSync(hooksPath, JSON.stringify(hooks, null, 2) + '\n', 'utf8');
+    return true;
+  } catch (e) {
+    return false;
+  }
+}
+
 function saveRoutesConfig(cfg) {
   const cfgPath = getRoutesConfigPath();
   const dir = path.dirname(cfgPath);
@@ -237,6 +263,7 @@ function saveRoutesConfig(cfg) {
     triggers: Array.isArray(cfg && cfg.triggers) ? cfg.triggers : [],
   };
   fs.writeFileSync(cfgPath, JSON.stringify(clean, null, 2) + '\n', 'utf8');
+  syncSkillGateHookEnabled(clean);
   return cfgPath;
 }
 
@@ -517,15 +544,14 @@ function matchIntentTriggers(promptText, workspacePath = null, config = null) {
 
     let isHit = false;
     if (Array.isArray(trig.keywords) && trig.keywords.length > 0) {
+      const escapedKws = [];
       for (const kw of trig.keywords) {
         const cleanKw = stripAccents(kw).toLowerCase().trim();
-        if (!cleanKw) continue;
-        const escaped = cleanKw.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-        const kwRe = new RegExp(`(?:^|[^a-z0-9_])${escaped}(?:$|[^a-z0-9_])`, 'i');
-        if (kwRe.test(normPrompt)) {
-          isHit = true;
-          break;
-        }
+        if (cleanKw) escapedKws.push(cleanKw.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
+      }
+      if (escapedKws.length > 0) {
+        const kwRe = new RegExp(`(?:^|[^a-z0-9_])(?:${escapedKws.join('|')})(?:$|[^a-z0-9_])`, 'i');
+        if (kwRe.test(normPrompt)) isHit = true;
       }
     }
     if (!isHit && trig.regex) {

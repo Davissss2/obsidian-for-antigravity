@@ -1492,10 +1492,18 @@ function activate(context) {
         userName: pUser,
         skipSync: true,
       });
-      // Auto-sync native plugin if installed version drifted from extension version
+      // Auto-sync native plugin only when extension version is newer (never downgrade a newer CLI/App plugin)
       try {
         const pStatus = pluginInstaller.getPluginStatus();
-        if (pStatus && pStatus.installed && pStatus.version !== pluginInstaller.PLUGIN_VERSION) {
+        const cmpSemver = (a, b) => {
+          const pa = String(a || '0.0.0').split('.').map((n) => parseInt(n, 10) || 0);
+          const pb = String(b || '0.0.0').split('.').map((n) => parseInt(n, 10) || 0);
+          for (let i = 0; i < 3; i++) {
+            if ((pa[i] || 0) !== (pb[i] || 0)) return (pa[i] || 0) - (pb[i] || 0);
+          }
+          return 0;
+        };
+        if (pStatus && pStatus.installed && cmpSemver(pluginInstaller.PLUGIN_VERSION, pStatus.version) > 0) {
           pluginInstaller.installAntigravityPlugin(activeVault ? activeVault.path : null, {
             language: pLang,
             userName: pUser,

@@ -5,6 +5,38 @@ All notable changes to the **Obsidian for Antigravity** extension will be docume
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.15.0] - 2026-12-24
+
+### Added
+- **Zero-Scan Memory — Repo GPS Map, Live Hotspots & File-Pointer Recall (`src/sync-engine.js`, `src/stop-checkpoint-hook.js`, `src/project-context-fast.js`, `src/intent-trigger-hook.js`, `src/mcp-server.js`)**:
+  - Added deterministic `buildRepoMapFast()` (<25 ms, 0 LLM calls, monorepo-aware up to depth 3) writing a compact `## Mapa del Código` (key modules, entrypoints, and `dev`/`build`/`test`/`deploy` commands) into `02_Proyectos/<proj>/ARCHITECTURE.md`, preserving `aliases:`, rules, antipatterns, and hotspots.
+  - Added live `## Hotspots Activos` auto-learning in `stop-checkpoint-hook.js` (FIFO cap of 12 recent `topic -> files` entries, 0 LLM tokens) so Obsidian remembers which files belong to each feature across sessions.
+  - Upgraded `SessionStart` to inject compact `Mapa:` (entrypoints & commands) while removing redundant local `.agents/skills/` listing; upgraded `PreInvocation` to inject verified `[Obsidian Map]` file pointers and `[files: ...]` on memories so the agent opens exact files directly instead of scanning hundreds of files.
+  - Added `obsidian_read(mode="map")` to fetch the full Repo GPS Map + Hotspots in a single low-token call.
+  - Fixed cross-project recall leaks: blocked self-recall of meta-skill `antigravity-obsidian` on normal prompts and enforced strict project isolation so skills/memories from unrelated projects never leak via generic words.
+- **User-Wide Skill Quota Protection & 1-Click Compaction (`src/vault-hygiene.js`, `src/sync-engine.js`, `src/mcp-server.js`, `src/mcp-app-ui.js`)**:
+  - Lowered bloated skill threshold from `25 KB` to **`12 KB`** (~3k tokens) and expanded `consolidateVault()` to scan real local `SKILL.md` files across Vault (`01_Skills/`), Global (`~/.gemini/config/skills/`), and Workspace (`.agents/skills/`).
+  - Added **`duplicateSkills`** detection for both multi-scope exact collisions (same skill in global + workspace) and near-duplicate skill bodies (`Jaccard >= 0.65`) with estimated wasted tokens.
+  - Added **`compact_skill`** action in `obsidian_vault`, `obsidian_ui_action`, and a 1-click **Compact** button in the Obsidian Brain UI Hygiene tab: safely backs up the original to `99_Archivo/Skills/`, moves historical/changelog/overflow sections to searchable `00_Agente/Memorias/Historico Skill - <name>.md`, keeps rules/credentials/active workflows slim (<6.5 KB), and syncs local `SKILL.md` copies.
+  - Added a throttled (max 1x/24h, 0 tokens on clean vaults) `SessionStart` hygiene nudge when skills exceed `15 KB`, plus `section=` guidance in `rules/AGENTS.md`.
+- **Auto-`takeaway` & `bloatWarning` (`src/sync-engine.js`, `src/vault-hygiene.js`)**:
+  - `saveNewMemory()` automatically derives a concise `takeaway:` frontmatter field when omitted so 1-line `PreInvocation` recall always delivers actionable context; `consolidateVault(archive: true)` backfills missing takeaways and archives non-project noise sessions (`* - Usuario.md`).
+  - `saveHermesSkill()` emits a `bloatWarning` whenever a saved skill exceeds `12 KB`.
+- **Generic Project `aliases:` Support (`src/project-context-fast.js`)**:
+  - Reads `aliases: [...]` frontmatter in `02_Proyectos/<proj>/ARCHITECTURE.md` to unify memory/session recall across multi-name projects.
+
+### Improved
+- **4-Tool Ultra-Lean MCP Surface (`-65%` schema tokens) (`src/mcp-server.js`, `src/skill-installer.js`)**:
+  - Consolidated 10 model-visible MCP tools (~1,444 schema tokens) into **4 crystal-clear tools** (`obsidian_read`, `obsidian_save`, `obsidian_admin`, `obsidian_hub_ui`, plus app-only `obsidian_ui_action`), slashing schema overhead by ~65% and removing tool-choice friction while preserving 100% backwards-compatibility for all previous tool names as hidden aliases.
+- **Prompt-Cache Immutability Guard (`src/sync-engine.js`)**:
+  - Removed mutable `Version: X.Y` strings from global `~/.gemini/config/skills/<name>/SKILL.md` frontmatter descriptions and switched to `writeFileIfChanged()` so mid-session skill saves no longer invalidate the system prompt prefix (preventing 200k–350k uncached token wipes).
+- **Zero-Waste Hook Pipeline (`src/plugin-installer.js`, `src/workspace-router.js`, `src/intent-trigger-hook.js`, `src/skill-gate-hook.js`, `src/stop-checkpoint-hook.js`)**:
+  - Auto-toggles `obsidian-skill-gate.enabled` in `hooks.json` (`false` = 0 ms overhead when no route/trigger enables gating; flips to `true` automatically when `enforceSkillRead` / `enforceBeforeEdit` is configured) plus 0-require fast-exit in `skill-gate-hook.js`.
+  - `intent-trigger-hook.js` skips trivial acks and slash commands before loading modules, loads `workspace-routes.json` once, uses 1 compiled RegExp per trigger, supports manifest freshness TTL (`45s`), and skips disk writes when state does not change.
+  - `stop-checkpoint-hook.js` uses incremental `lastCheckpointByteOffset` + string pre-filter (0 `JSON.parse` on Q&A turns), prioritizes `agentSummary` over colloquial user prompts, ignores `.agents/`-only churn, and consolidates edits within a 30-min window (cap 8 milestones/day).
+- **MCP Server Lazy Module Loading (`src/mcp-server.js`)**:
+  - Defers `require()` of `sync-engine.js` (228 KB), `mcp-app-ui.js` (82 KB), `workspace-router.js` (44 KB), `tools-engine.js` (19 KB), `project-context-fast.js` (51 KB), and `vault-detector.js` via `lazyModule()` proxies (~87 ms cold handshake, lower idle RAM).
+
 ## [1.14.6] - 2026-12-22
 
 ### Fixed

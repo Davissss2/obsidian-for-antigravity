@@ -10,13 +10,29 @@ const fs = require('fs');
 const path = require('path');
 const readline = require('readline');
 const { spawn } = require('child_process');
-const { ensureOrCreateDefaultVault } = require('./vault-detector');
-const syncEngine = require('./sync-engine');
-const toolsEngine = require('./tools-engine');
-const workspaceRouter = require('./workspace-router');
-const fastCtx = require('./project-context-fast');
 const { PLUGIN_VERSION } = require('./version');
-const mcpAppUi = require('./mcp-app-ui');
+
+const APP_RESOURCE_URI = 'ui://obsidian/hub.html';
+const APP_MIME_TYPE = 'text/html;profile=mcp-app';
+
+function lazyModule(modulePath) {
+  let loaded = null;
+  const load = () => (loaded || (loaded = require(modulePath)));
+  return new Proxy({}, {
+    get(_target, prop) {
+      const mod = load();
+      const val = mod[prop];
+      return typeof val === 'function' ? val.bind(mod) : val;
+    },
+  });
+}
+
+const vaultDetector = lazyModule('./vault-detector');
+const syncEngine = lazyModule('./sync-engine');
+const toolsEngine = lazyModule('./tools-engine');
+const workspaceRouter = lazyModule('./workspace-router');
+const fastCtx = lazyModule('./project-context-fast');
+const mcpAppUi = lazyModule('./mcp-app-ui');
 
 function isPathInsideVault(vaultPath, targetPath) {
   if (!vaultPath || !targetPath) return false;
@@ -48,14 +64,14 @@ function openObsidianUriSafely(uri) {
 
 function getVaultPath() {
   const customPath = process.env.OBSIDIAN_VAULT_PATH;
-  const vault = ensureOrCreateDefaultVault(customPath);
+  const vault = vaultDetector.ensureOrCreateDefaultVault(customPath);
   return vault ? vault.path : null;
 }
 
 function resolveEffectiveWorkspace(args = {}) {
   const candidate = args.workspacePath || args.workspace || args.cwd;
   if (candidate && typeof candidate === 'string' && fs.existsSync(candidate)) {
-    return syncEngine.resolveWorkspaceRoot(candidate);
+    return fastCtx.resolveWorkspaceRoot(candidate);
   }
   return process.cwd();
 }
@@ -72,184 +88,60 @@ function resolveProjectName(args = {}) {
   }
 }
 
-// Canonical Token-Lean Tools (10 model-visible + 1 app-only)
-// All 19 previous tool names remain supported as hidden backwards-compatible aliases in executeTool().
+// Canonical Ultra-Lean Tools (4 model-visible + 1 app-only = 5 total; ~65% smaller schema)
+// All previous 10+19 tool names remain supported as hidden backwards-compatible aliases in executeTool().
 const TOOLS = [
   {
-    name: 'obsidian_project_context',
-    description: 'Compact project snapshot: antipatterns, rules, last session, memories, skills.',
-    inputSchema: {
-      type: 'object',
-      properties: {
-        project: { type: 'string' },
-        workspacePath: { type: 'string' },
-      },
-    },
-  },
-  {
-    name: 'obsidian_triage',
-    description: 'Search/recall vault via BM25 + 1-hop graph (mode=triage) or folder text search (mode=search).',
+    name: 'obsidian_read',
+    description: 'Read/search Obsidian vault: BM25+graph triage/search (query), note/section peek (note), bounded skill read (skill, section), project snapshot (mode="context"), or repo GPS map+hotspots (mode="map").',
     inputSchema: {
       type: 'object',
       properties: {
         query: { type: 'string' },
-        mode: { type: 'string', enum: ['triage', 'search'] },
+        note: { type: 'string' },
+        skill: { type: 'string' },
+        section: { type: 'string' },
+        mode: { type: 'string', enum: ['triage', 'search', 'peek', 'full', 'context', 'map'] },
         project: { type: 'string' },
         folder: { type: 'string', enum: ['Memoria', 'Skills', 'Proyectos', 'Sesiones', 'Todas'] },
-        limit: { type: 'number' },
-      },
-      required: ['query'],
-    },
-  },
-  {
-    name: 'obsidian_peek',
-    description: 'Read a vault note: compact summary+fix (mode=peek), targeted heading (section), or paginated raw content (mode=full).',
-    inputSchema: {
-      type: 'object',
-      properties: {
-        noteName: { type: 'string' },
-        mode: { type: 'string', enum: ['peek', 'full'] },
-        section: { type: 'string' },
         maxChars: { type: 'number' },
         offset: { type: 'number' },
+        workspacePath: { type: 'string' },
       },
-      required: ['noteName'],
     },
   },
   {
-    name: 'obsidian_save_memory',
-    description: 'Save technical fix, root cause, takeaway, or ADR to 00_Agente/Memorias/ (auto-dedupes).',
+    name: 'obsidian_save',
+    description: 'Save/manage persistent Obsidian knowledge: technical fix/ADR (memory), rules/antipatterns/core/user habits, procedural skills, or session checkpoints.',
     inputSchema: {
       type: 'object',
       properties: {
+        kind: { type: 'string', enum: ['memory', 'core', 'user', 'rule', 'antipattern', 'skill', 'session'] },
+        action: { type: 'string', enum: ['save', 'add', 'append', 'replace', 'prune', 'remove', 'list', 'last', 'recall'] },
         title: { type: 'string' },
         content: { type: 'string' },
         summary: { type: 'string' },
         takeaway: { type: 'string' },
-        category: { type: 'string' },
+        project: { type: 'string' },
         tags: { type: 'array', items: { type: 'string' } },
-        project: { type: 'string' },
-        allowDuplicate: { type: 'boolean' },
-        workspacePath: { type: 'string' },
-      },
-      required: ['title', 'content'],
-    },
-  },
-  {
-    name: 'obsidian_memory',
-    description: 'Manage bounded MEMORY.md/USER.md, user habits, project rules, and antipatterns.',
-    inputSchema: {
-      type: 'object',
-      properties: {
-        kind: { type: 'string', enum: ['core', 'user', 'rule', 'antipattern'] },
-        action: { type: 'string', enum: ['add', 'append', 'replace', 'prune', 'remove', 'list'] },
-        content: { type: 'string' },
-        project: { type: 'string' },
+        scope: { type: 'string', enum: ['global', 'project'] },
         workspacePath: { type: 'string' },
       },
       required: ['kind'],
     },
   },
   {
-    name: 'obsidian_skill',
-    description: 'Read (action=get, token-bounded; pass section/offset/full for long skills) or save (action=save) a procedural skill.',
+    name: 'obsidian_admin',
+    description: 'Vault admin, hygiene, skill compaction (>12KB), CLI tools & workspace scoping. See antigravity-obsidian SKILL for advanced params.',
     inputSchema: {
       type: 'object',
       properties: {
-        action: { type: 'string', enum: ['get', 'save'] },
-        skill_name: { type: 'string' },
-        section: { type: 'string' },
-        maxChars: { type: 'number' },
-        offset: { type: 'number' },
-        full: { type: 'boolean' },
-        content: { type: 'string' },
-        description: { type: 'string' },
-        scope: { type: 'string', enum: ['global', 'project'] },
-        version_bump: { type: 'boolean' },
-        triggers: { type: 'array', items: { type: 'string' } },
-        workspacePath: { type: 'string' },
-      },
-      required: ['action', 'skill_name'],
-    },
-  },
-  {
-    name: 'obsidian_session',
-    description: 'Manage session checkpoints in 03_Sesiones/ (save|last|list|recall|prune).',
-    inputSchema: {
-      type: 'object',
-      properties: {
-        action: { type: 'string', enum: ['save', 'last', 'list', 'recall', 'prune'] },
-        project: { type: 'string' },
-        summary: { type: 'string' },
-        content: { type: 'string' },
-        query: { type: 'string' },
-        limit: { type: 'number' },
-        max_days: { type: 'number' },
-        keep_per_project: { type: 'number' },
-        dry_run: { type: 'boolean' },
-        workspacePath: { type: 'string' },
-      },
-      required: ['action'],
-    },
-  },
-  {
-    name: 'obsidian_workspace_scope',
-    description: 'Per-folder zero-token skill/MCP pool routing, skill gates, and intent triggers.',
-    inputSchema: {
-      type: 'object',
-      properties: {
-        action: { type: 'string', enum: ['inspect', 'configure', 'remove', 'pool_move', 'pool_import', 'pool_restore', 'set_trigger', 'remove_trigger', 'list_triggers', 'recommend', 'audit', 'list_routes'] },
-        workspacePath: { type: 'string' },
-        id: { type: 'string' },
-        match: { type: 'array', items: { type: 'string' } },
-        skills: { type: 'array', items: { type: 'string' } },
-        mandatorySkills: { type: 'array', items: { type: 'string' } },
-        readAllSkills: { type: 'boolean' },
-        enforceSkillRead: { type: 'boolean' },
-        plugins: { type: 'array', items: { type: 'string' } },
-        projectRules: { type: 'array', items: { type: 'string' } },
-        hookHint: { type: 'string' },
-        projectHooks: { type: 'object' },
-        obsidianContext: { type: 'boolean' },
-        gitExclude: { type: 'boolean' },
-        keywords: { type: 'array', items: { type: 'string' } },
-        regex: { type: 'string' },
-        ruleHint: { type: 'string' },
-        repeatPerTurn: { type: 'boolean' },
-        enforceBeforeEdit: { type: 'boolean' },
-        kind: { type: 'string', enum: ['skill', 'mcp'] },
+        action: { type: 'string', enum: ['status', 'sync', 'consolidate', 'compact_skill', 'open', 'tool', 'scope'] },
         name: { type: 'string' },
-        sourcePath: { type: 'string' },
-        overwrite: { type: 'boolean' },
-        cleanMaterialized: { type: 'boolean' },
-      },
-      required: ['action'],
-    },
-  },
-  {
-    name: 'obsidian_vault',
-    description: 'Vault admin & dynamic CLI tools: status|sync|consolidate|open|tool.',
-    inputSchema: {
-      type: 'object',
-      properties: {
-        action: { type: 'string', enum: ['status', 'sync', 'consolidate', 'open', 'tool'] },
-        workspacePath: { type: 'string' },
-        project: { type: 'string' },
-        notePath: { type: 'string' },
-        syncToKnowledge: { type: 'boolean' },
-        syncTeam: { type: 'boolean' },
         dryRun: { type: 'boolean' },
         archive: { type: 'boolean' },
-        staleDays: { type: 'number' },
-        duplicateThreshold: { type: 'number' },
-        toolAction: { type: 'string', enum: ['list', 'install', 'create', 'run', 'uninstall'] },
-        repoUrl: { type: 'string' },
-        name: { type: 'string' },
-        description: { type: 'string' },
-        command: { type: 'string' },
-        type: { type: 'string', enum: ['cli', 'script'] },
-        toolName: { type: 'string' },
-        args: { type: 'array', items: { type: 'string' } },
+        params: { type: 'object' },
+        workspacePath: { type: 'string' },
       },
       required: ['action'],
     },
@@ -262,7 +154,7 @@ const TOOLS = [
       properties: { workspacePath: { type: 'string' } },
     },
     _meta: {
-      ui: { resourceUri: mcpAppUi.APP_RESOURCE_URI },
+      ui: { resourceUri: APP_RESOURCE_URI },
       'com.google.antigravity/ui': {
         entrypoints: [
           { type: 'aux_pane', title: 'Obsidian Brain' },
@@ -285,7 +177,7 @@ const TOOLS = [
             'prune_sessions', 'save_skill', 'delete_skill',
             'save_settings', 'pool_move', 'pool_restore',
             'set_trigger', 'remove_trigger', 'remove_route',
-            'sync_now', 'team_sync', 'consolidate', 'open_obsidian',
+            'sync_now', 'team_sync', 'consolidate', 'compact_skill', 'open_obsidian',
           ],
         },
         notePath: { type: 'string' },
@@ -626,6 +518,130 @@ async function executeTool(name, args = {}) {
     }
 
     switch (name) {
+      case 'obsidian_read': {
+        if (args.skill) {
+          return executeTool('skill_get', {
+            skill_name: args.skill,
+            section: args.section,
+            maxChars: args.maxChars,
+            offset: args.offset,
+            full: args.mode === 'full',
+            workspacePath: args.workspacePath,
+          });
+        }
+        if (args.note || args.noteName) {
+          return executeTool('obsidian_peek', {
+            noteName: args.note || args.noteName,
+            mode: args.mode === 'full' ? 'full' : 'peek',
+            section: args.section,
+            maxChars: args.maxChars,
+            offset: args.offset,
+          });
+        }
+        if (args.mode === 'map') {
+          const ws = resolveEffectiveWorkspace(args);
+          const projInfo = fastCtx.resolveProjectForWorkspace(vaultPath, { project: args.project, workspacePath: ws });
+          const parts = [`[Obsidian Repo Map: ${projInfo.projectName || path.basename(ws)}]`];
+          let hasSavedMap = false;
+          if (projInfo.archFile && fs.existsSync(projInfo.archFile)) {
+            const raw = fs.readFileSync(projInfo.archFile, 'utf8');
+            const mSec = raw.match(/##\s*Mapa del C[oó]digo[^\r\n]*\r?\n([\s\S]*?)(?=\r?\n##\s|\r?\n---|$)/i);
+            if (mSec && mSec[1].trim()) {
+              parts.push('## Mapa del Código\n' + mSec[1].trim());
+              hasSavedMap = true;
+            }
+            const hSec = raw.match(/##\s*Hotspots Activos[^\r\n]*\r?\n([\s\S]*?)(?=\r?\n##\s|\r?\n---|$)/i);
+            if (hSec && hSec[1].trim()) {
+              parts.push('## Hotspots Activos\n' + hSec[1].trim());
+            }
+          }
+          if (!hasSavedMap && ws && fs.existsSync(ws)) {
+            const liveMap = syncEngine.buildRepoMapFast(ws);
+            if (liveMap.markdownLines.length > 0) {
+              parts.push('## Mapa del Código (en vivo)\n' + liveMap.markdownLines.join('\n'));
+            }
+          }
+          return { content: [{ type: 'text', text: parts.join('\n\n') }] };
+        }
+        if (args.mode === 'context' || (!args.query && (args.project || args.workspacePath))) {
+          return executeTool('obsidian_project_context', {
+            project: args.project,
+            workspacePath: args.workspacePath,
+          });
+        }
+        return executeTool('obsidian_triage', {
+          query: args.query || '',
+          mode: args.mode === 'search' ? 'search' : 'triage',
+          project: args.project,
+          folder: args.folder,
+        });
+      }
+
+      case 'obsidian_save': {
+        const kind = String(args.kind || 'memory').toLowerCase();
+        if (kind === 'memory') {
+          return executeTool('obsidian_save_memory', {
+            title: args.title,
+            content: args.content,
+            summary: args.summary,
+            takeaway: args.takeaway,
+            project: args.project,
+            tags: args.tags,
+            workspacePath: args.workspacePath,
+          });
+        }
+        if (kind === 'skill') {
+          return executeTool('skill_save', {
+            skill_name: args.title || args.skill_name || args.name,
+            content: args.content,
+            description: args.summary || args.description,
+            scope: args.scope || 'global',
+            triggers: args.tags,
+            workspacePath: args.workspacePath,
+          });
+        }
+        if (kind === 'session') {
+          return executeTool('obsidian_session', {
+            action: args.action || 'save',
+            project: args.project,
+            summary: args.summary || args.title,
+            content: args.content,
+            query: args.title || args.summary,
+            workspacePath: args.workspacePath,
+          });
+        }
+        return executeTool('obsidian_memory', {
+          kind,
+          action: args.action || 'add',
+          content: args.content || args.summary || args.title,
+          project: args.project,
+          workspacePath: args.workspacePath,
+        });
+      }
+
+      case 'obsidian_admin': {
+        const extra = (args.params && typeof args.params === 'object') ? args.params : {};
+        const merged = {
+          ...extra,
+          workspacePath: args.workspacePath || extra.workspacePath,
+          name: args.name || extra.name,
+          dryRun: args.dryRun !== undefined ? args.dryRun : extra.dryRun,
+          archive: args.archive !== undefined ? args.archive : extra.archive,
+        };
+        const act = String(args.action || 'status').toLowerCase();
+        if (act === 'scope') {
+          return executeTool('obsidian_workspace_scope', {
+            ...merged,
+            action: extra.scopeAction || extra.action || 'inspect',
+          });
+        }
+        return executeTool('obsidian_vault', {
+          ...merged,
+          action: act,
+          toolAction: extra.toolAction || extra.action,
+        });
+      }
+
       case 'obsidian_project_context': {
         const ws = resolveEffectiveWorkspace(args);
         const snap = syncEngine.getProjectContextSnapshot(vaultPath, {
@@ -739,6 +755,18 @@ async function executeTool(name, args = {}) {
         const act = String(args.action || 'status').toLowerCase();
         if (act === 'sync') return executeTool('obsidian_sync_all', args);
         if (act === 'consolidate') return executeTool('obsidian_consolidate', args);
+        if (act === 'compact_skill') {
+          const ws = resolveEffectiveWorkspace(args);
+          const skillTarget = args.name || args.skill_name || args.toolName;
+          const res = syncEngine.compactSkill(vaultPath, skillTarget, {
+            workspacePath: ws,
+            targetMaxChars: args.targetMaxChars,
+          });
+          return {
+            isError: res && res.status === 'error',
+            content: [{ type: 'text', text: JSON.stringify(res) }],
+          };
+        }
         if (act === 'open') return executeTool('obsidian_open_note', args);
         if (act === 'tool') return executeTool('obsidian_tool', { ...args, action: args.toolAction || 'list' });
         return executeTool('obsidian_status', args);
@@ -1360,6 +1388,15 @@ async function executeTool(name, args = {}) {
           const snapshot = buildHubSnapshot(vaultPath, ws);
           return { content: [{ type: 'text', text: 'Auditoria completada.' }], structuredContent: snapshot };
         }
+        if (action === 'compact_skill') {
+          const res = syncEngine.compactSkill(vaultPath, args.name, { workspacePath: ws });
+          const snapshot = buildHubSnapshot(vaultPath, ws);
+          return {
+            isError: res && res.status === 'error',
+            content: [{ type: 'text', text: JSON.stringify(res) }],
+            structuredContent: { ...snapshot, lastCompact: res },
+          };
+        }
         if (action === 'delete_note') {
           const found = findNoteInVault(vaultPath, args.notePath);
           if (!found || !isPathInsideVault(vaultPath, found)) {
@@ -1542,10 +1579,10 @@ function startStdioServer() {
         result: {
           resources: [
             {
-              uri: mcpAppUi.APP_RESOURCE_URI,
+              uri: APP_RESOURCE_URI,
               name: 'Obsidian Brain Hub',
               description: 'Interactive Obsidian Brain dashboard, graph, memory explorer, and vault hygiene UI for Antigravity 2.0.',
-              mimeType: mcpAppUi.APP_MIME_TYPE,
+              mimeType: APP_MIME_TYPE,
               _meta: {
                 ui: {
                   prefersBorder: false,
@@ -1560,15 +1597,15 @@ function startStdioServer() {
 
     if (method === 'resources/read') {
       const uri = params && params.uri;
-      if (uri === mcpAppUi.APP_RESOURCE_URI) {
+      if (uri === APP_RESOURCE_URI) {
         process.stdout.write(JSON.stringify({
           jsonrpc: '2.0',
           id,
           result: {
             contents: [
               {
-                uri: mcpAppUi.APP_RESOURCE_URI,
-                mimeType: mcpAppUi.APP_MIME_TYPE,
+                uri: APP_RESOURCE_URI,
+                mimeType: APP_MIME_TYPE,
                 text: mcpAppUi.getMcpAppHtml(),
                 _meta: {
                   ui: {

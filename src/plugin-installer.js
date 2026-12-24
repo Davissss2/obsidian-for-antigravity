@@ -161,14 +161,28 @@ function buildPluginMcpConfig(opts = {}) {
   };
 }
 
-function buildPluginHooksConfig() {
+function hasConfiguredSkillGate() {
+  try {
+    const routesPath = path.join(os.homedir(), '.gemini', 'config', 'workspace-routes.json');
+    if (!fs.existsSync(routesPath)) return false;
+    const raw = fs.readFileSync(routesPath, 'utf8');
+    return /"(?:enforceSkillRead|enforceBeforeEdit)"\s*:\s*true/.test(raw);
+  } catch (e) {
+    return false;
+  }
+}
+
+function buildPluginHooksConfig(opts = {}) {
+  const skillGateEnabled = typeof opts.skillGateEnabled === 'boolean'
+    ? opts.skillGateEnabled
+    : hasConfiguredSkillGate();
   return {
     'obsidian-session-context': {
       SessionStart: [
         {
           type: 'command',
           command: 'node ./scripts/session-start-hook.js',
-          timeout: 5,
+          timeout: 4,
         },
       ],
     },
@@ -177,11 +191,12 @@ function buildPluginHooksConfig() {
         {
           type: 'command',
           command: 'node ./scripts/intent-trigger-hook.js',
-          timeout: 3,
+          timeout: 2,
         },
       ],
     },
     'obsidian-skill-gate': {
+      enabled: skillGateEnabled,
       PreToolUse: [
         {
           matcher: 'edit_file|write_file|replace_file_content|multi_replace_file_content|mcp_agy-fast_fast_apply_edits|call_mcp_tool',
@@ -189,7 +204,7 @@ function buildPluginHooksConfig() {
             {
               type: 'command',
               command: 'node ./scripts/skill-gate-hook.js',
-              timeout: 3,
+              timeout: 2,
             },
           ],
         },
@@ -200,7 +215,7 @@ function buildPluginHooksConfig() {
         {
           type: 'command',
           command: 'node ./scripts/stop-checkpoint-hook.js',
-          timeout: 4,
+          timeout: 3,
         },
       ],
     },

@@ -17,9 +17,14 @@ const EDIT_TOOL_RE = /^(?:edit_file|write_file|replace_file_content|multi_replac
 const MCP_EDIT_TOOL_RE = /^(?:apply_edits|fast_apply_edits|edit_file|write_file)$/i;
 const MAX_TRANSCRIPT_TAIL_BYTES = 256 * 1024;
 const MIN_CHECKPOINT_INTERVAL_MS = 10 * 60 * 1000;
-const VAGUE_PROMPT_RE = /^(?:vale|ok|si|hazlo|arregla(?:lo)?|mejora(?:lo)?|sigue|dale|aplica(?:lo)?|continua|perfecto|genial|listo|adelante|arranca|apruebo|go|yes|do it|fix it|continue|proceed|y eso|arreglalo y mejoralo|vale mejoralo|si mejoralo|hazlo ahora|porfa|gracias)[\s.,!?¡¿]*$/i;
+const MERGE_WINDOW_MINUTES = 30;
+const MAX_DAILY_MILESTONES = 8;
+const MAX_ACTIVE_HOTSPOTS = 12;
+const HOTSPOT_STOP_RE = /^(?:el|la|los|las|un|una|de|del|en|con|por|para|que|se|y|o|a|the|and|for|with|from|into|this|that|edicion|cambios|arreglado|actualizado|implementado|optimizado|modificado|corregido|fixed|updated|added)$/i;
+const VAGUE_PROMPT_RE = /^(?:vale|ok|si|sí|hazlo|arregla(?:lo)?|mejora(?:lo)?|sigue|dale|aplica(?:lo)?|continua|continúa|perfecto|genial|listo|adelante|arranca|apruebo|go|yes|do it|fix it|continue|proceed|y eso|arreglalo y mejoralo|vale mejoralo|si mejoralo|hazlo ahora|porfa|gracias|pero hazlo todo.*|pon este menu en marcha.*|pasalo a produccion.*|puedes dejar potente.*|si tu integra.*|yo no quiero que me pida.*)[\s.,!?¡¿+]*$/i;
 const FILLER_REPLY_RE = /^(?:listo|hecho|perfecto|claro|ok|vale|genial|entendido|done|sure|all set|cambios aplicados|actualizado)[.,!:\s]*$/i;
-const WAIT_STATUS_RE = /^(?:[⏳⌛🔄🚀🕒]\s*|(?:esperando|ejecutando|empaquetando|subiendo|compilando|instalando|construyendo|desplegando|procesando|verificando|waiting|running|building|deploying|packaging|pushing|installing|checking|loading)\b)/i;
+const WAIT_STATUS_RE = /(?:^(?:[⏳⌛🔄🚀🕒]\s*|(?:esperando|ejecutando|empaquetando|subiendo|compilando|instalando|construyendo|desplegando|procesando|verificando|waiting|running|building|deploying|packaging|pushing|installing|checking|loading)\b)|\bwaiting for (?:the |local )?(?:api|web|build|adversarial|qa|deploy|server))/i;
+const NOISE_ONLY_FILE_RE = /^(?:\.agents\/|AGENTS\.md$|.*\/MENU_AUDIT_TRACKER\.md$|^MENU_AUDIT_TRACKER\.md$)/i;
 
 function readGitBranchFast(wsRoot) {
   if (!wsRoot) return '';
@@ -38,7 +43,10 @@ function emit(obj) {
   process.stdout.write(JSON.stringify(obj) + '\n');
 }
 
-function readStdin(timeoutMs = 500) {
+const EDIT_HINT_RE = /edit_file|write_file|replace_file_content|multi_replace_file_content|apply_edits|obsidian_session/i;
+const LINE_KEEP_RE = /tool_calls|toolCall|"USER_INPUT"|"PLANNER_RESPONSE"/;
+
+function readStdin(timeoutMs = 350) {
   return new Promise((resolve) => {
     let data = '';
     let done = false;
@@ -190,35 +198,50 @@ function getEffectiveEditArgs(tc) {
   return null;
 }
 
-function readTranscriptTail(transcriptPath, maxBytes = MAX_TRANSCRIPT_TAIL_BYTES) {
+function readTranscriptDelta(transcriptPath, prevOffset = 0, maxBytes = MAX_TRANSCRIPT_TAIL_BYTES) {
   const stat = fs.statSync(transcriptPath);
-  if (stat.size <= 0) return '';
-  const offset = stat.size > maxBytes ? stat.size - maxBytes : 0;
+  if (stat.size <= 0) return { raw: '', nextOffset: 0 };
+  let offset = (prevOffset > 0 && prevOffset <= stat.size) ? prevOffset : Math.max(0, stat.size - maxBytes);
+  if (stat.size - offset > maxBytes) offset = stat.size - maxBytes;
+  if (offset >= stat.size) return { raw: '', nextOffset: stat.size };
   const len = stat.size - offset;
   const fd = fs.openSync(transcriptPath, 'r');
   try {
     const buf = Buffer.allocUnsafe(len);
     const bytesRead = fs.readSync(fd, buf, 0, len, offset);
     let raw = buf.toString('utf8', 0, bytesRead);
-    if (offset > 0) {
+    if (offset > 0 && offset !== prevOffset) {
       const firstNl = raw.indexOf('\n');
       if (firstNl !== -1) raw = raw.slice(firstNl + 1);
     }
-    return raw;
+    return { raw, nextOffset: offset + bytesRead };
   } finally {
     fs.closeSync(fd);
   }
 }
 
-function analyzeLatestTurn(transcriptPath, lastStepIdx, wsRoot, vaultPath, trimFn) {
-  const result = { editedFiles: [], manualSessionSaved: false, maxStepIdx: lastStepIdx || 0, agentSummary: '', isTransientWait: false };
+function analyzeLatestTurn(transcriptPath, lastStepIdx, lastByteOffset, wsRoot, vaultPath, trimFn) {
+  const result = {
+    editedFiles: [],
+    manualSessionSaved: false,
+    maxStepIdx: lastStepIdx || 0,
+    nextByteOffset: lastByteOffset || 0,
+    agentSummary: '',
+    isTransientWait: false,
+  };
   if (!transcriptPath || !fs.existsSync(transcriptPath)) return result;
 
   try {
-    const raw = readTranscriptTail(transcriptPath);
-    const lines = raw.split(/\r?\n/).filter((l) => l && l.trim());
+    const { raw, nextOffset } = readTranscriptDelta(transcriptPath, lastByteOffset || 0);
+    result.nextByteOffset = nextOffset;
+    if (!raw || !EDIT_HINT_RE.test(raw)) {
+      return result;
+    }
+
+    const lines = raw.split(/\r?\n/);
     const entries = [];
     for (const line of lines) {
+      if (!line || !LINE_KEEP_RE.test(line)) continue;
       try {
         entries.push(JSON.parse(line));
       } catch (e) {}
@@ -272,6 +295,115 @@ function analyzeLatestTurn(transcriptPath, lastStepIdx, wsRoot, vaultPath, trimF
   return result;
 }
 
+function parseHHMMToMinutes(hhmm) {
+  const m = String(hhmm || '').match(/^(\d{2}):(\d{2})$/);
+  if (!m) return -1;
+  return Number(m[1]) * 60 + Number(m[2]);
+}
+
+function extractHotspotTopic(summary, editedFiles) {
+  const clean = String(summary || '')
+    .replace(/^\[[^\]]+\]\s*/, '')
+    .replace(/[`*#"'()[\]]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  const words = clean.split(/\s+/).filter((w) => w.length >= 3 && !HOTSPOT_STOP_RE.test(w));
+  if (words.length >= 2) return words.slice(0, 4).join(' ').slice(0, 46);
+  if (editedFiles.length > 0) {
+    const base = path.basename(editedFiles[0], path.extname(editedFiles[0])).replace(/[-_.]+/g, ' ').trim();
+    if (base.length >= 3) return base.slice(0, 40);
+  }
+  return '';
+}
+
+function tokenizeHotspot(str) {
+  return new Set(
+    String(str || '')
+      .normalize('NFD').replace(/[\u0300-\u036f]/g, '')
+      .toLowerCase()
+      .split(/[^a-z0-9]+/)
+      .filter((t) => t.length >= 3 && !HOTSPOT_STOP_RE.test(t))
+  );
+}
+
+function upsertProjectHotspot(vaultPath, projectName, summary, editedFiles) {
+  if (!vaultPath || !projectName || !Array.isArray(editedFiles) || editedFiles.length === 0) return false;
+  try {
+    const safeProj = String(projectName).replace(/[\\/:*?"<>|]/g, '-').trim();
+    const archFile = path.join(vaultPath, '02_Proyectos', safeProj, 'ARCHITECTURE.md');
+    if (!fs.existsSync(archFile)) return false;
+
+    const topic = extractHotspotTopic(summary, editedFiles);
+    if (!topic) return false;
+
+    const raw = fs.readFileSync(archFile, 'utf8');
+    const secRe = /(##\s*Hotspots Activos[^\r\n]*\r?\n)([\s\S]*?)(?=\r?\n##\s|\r?\n---|$)/i;
+    const match = raw.match(secRe);
+    const items = [];
+
+    if (match && match[2]) {
+      for (const line of match[2].split(/\r?\n/)) {
+        const lm = line.match(/^-\s*\*\*([^*]+)\*\*:\s*(.+)$/);
+        if (!lm) continue;
+        const files = lm[2].split(',').map((s) => s.replace(/`/g, '').trim()).filter(Boolean);
+        if (files.length > 0) items.push({ topic: lm[1].trim(), files });
+      }
+    }
+
+    const newTopicTokens = tokenizeHotspot(topic);
+    const newFilesSet = new Set(editedFiles.map((f) => f.toLowerCase()));
+    let mergedIdx = -1;
+
+    for (let i = 0; i < items.length; i++) {
+      const exTokens = tokenizeHotspot(items[i].topic);
+      let overlap = 0;
+      for (const t of newTopicTokens) if (exTokens.has(t)) overlap++;
+      const topicSim = (newTopicTokens.size && exTokens.size) ? overlap / Math.min(newTopicTokens.size, exTokens.size) : 0;
+
+      let fileOverlap = 0;
+      for (const f of items[i].files) if (newFilesSet.has(f.toLowerCase())) fileOverlap++;
+      const fileSim = fileOverlap / Math.max(1, Math.min(items[i].files.length, editedFiles.length));
+
+      if (topicSim >= 0.6 || fileSim >= 0.5) {
+        mergedIdx = i;
+        break;
+      }
+    }
+
+    if (mergedIdx !== -1) {
+      const existing = items.splice(mergedIdx, 1)[0];
+      const mergedFiles = [...new Set([...editedFiles, ...existing.files])].slice(0, 5);
+      items.unshift({ topic: topic.length >= existing.topic.length ? topic : existing.topic, files: mergedFiles });
+    } else {
+      items.unshift({ topic, files: [...new Set(editedFiles)].slice(0, 5) });
+    }
+
+    const bodyLines = items
+      .slice(0, MAX_ACTIVE_HOTSPOTS)
+      .map((it) => `- **${it.topic}**: ${it.files.map((f) => `\`${f}\``).join(', ')}`)
+      .join('\n');
+
+    let updated;
+    if (match) {
+      updated = raw.slice(0, match.index) + `${match[1]}${bodyLines}\n` + raw.slice(match.index + match[0].length);
+    } else {
+      const mapAnchor = raw.match(/##\s*Mapa del C[oó]digo[^\r\n]*\r?\n[\s\S]*?(?=\r?\n##\s|$)/i);
+      if (mapAnchor) {
+        const insertAt = mapAnchor.index + mapAnchor[0].length;
+        updated = raw.slice(0, insertAt) + `\n\n## Hotspots Activos\n${bodyLines}\n` + raw.slice(insertAt);
+      } else {
+        updated = raw.trimEnd() + `\n\n## Hotspots Activos\n${bodyLines}\n`;
+      }
+    }
+
+    if (updated !== raw) {
+      fs.writeFileSync(archFile, updated, 'utf8');
+      return true;
+    }
+  } catch (e) {}
+  return false;
+}
+
 function appendAutoCheckpoint(vaultPath, projectName, summary, editedFiles, trimFn) {
   const sesDir = path.join(vaultPath, '03_Sesiones');
   if (!fs.existsSync(sesDir)) fs.mkdirSync(sesDir, { recursive: true });
@@ -279,6 +411,7 @@ function appendAutoCheckpoint(vaultPath, projectName, summary, editedFiles, trim
   const now = new Date();
   const dateStr = now.toISOString().split('T')[0];
   const timeStr = now.toTimeString().slice(0, 5);
+  const nowMins = now.getHours() * 60 + now.getMinutes();
   const safeProj = String(projectName || 'General').replace(/[\\/:*?"<>|]/g, '-').trim();
   const filePath = path.join(sesDir, `${dateStr} - ${safeProj}.md`);
 
@@ -296,23 +429,38 @@ function appendAutoCheckpoint(vaultPath, projectName, summary, editedFiles, trim
       existing = existing.replace(/^updated:\s*[^\r\n]+/m, updatedLine);
     }
 
-    // Deduplicate consecutive identical milestone heading on the same day by merging edited files in place
-    const escapedSum = cleanSum.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-    const lastSameRe = new RegExp(`(##\\s*\\d{2}:\\d{2}\\s*[—–-]\\s*${escapedSum}\\r?\\n)(-\\s*Archivos editados:\\s*[^\\r\\n]+)?`, 'g');
+    // Consolidate into the latest milestone if same summary, within MERGE_WINDOW_MINUTES (30m),
+    // or daily milestone cap (MAX_DAILY_MILESTONES=8) already reached — prevents 30-60 noisy blocks/day.
+    const milestoneRe = /(##\s*(\d{2}:\d{2})\s*[—–-]\s*([^\r\n]+)\r?\n)(-\s*Archivos editados:\s*[^\r\n]+)?/g;
     let lastMatch = null;
+    let milestoneCount = 0;
     let m;
-    while ((m = lastSameRe.exec(existing)) !== null) lastMatch = m;
+    while ((m = milestoneRe.exec(existing)) !== null) {
+      milestoneCount++;
+      lastMatch = m;
+    }
 
-    if (lastMatch && lastMatch.index > existing.length - 450) {
-      const prevFiles = lastMatch[2]
-        ? lastMatch[2].replace(/^-\s*Archivos editados:\s*/i, '').split(',').map((s) => s.replace(/`/g, '').trim()).filter(Boolean)
-        : [];
-      const mergedFiles = [...new Set([...prevFiles, ...editedFiles])].slice(0, 10);
-      const mergedLine = mergedFiles.length > 0 ? `- Archivos editados: ${mergedFiles.map((f) => `\`${f}\``).join(', ')}` : '';
-      const replacement = `## ${timeStr} — ${cleanSum}\n${mergedLine}`;
-      existing = existing.slice(0, lastMatch.index) + replacement + existing.slice(lastMatch.index + lastMatch[0].length);
-      fs.writeFileSync(filePath, existing, 'utf8');
-      return filePath;
+    if (lastMatch) {
+      const lastMins = parseHHMMToMinutes(lastMatch[2]);
+      const deltaMins = (lastMins >= 0 && nowMins >= lastMins) ? (nowMins - lastMins) : 999;
+      const sameHeading = String(lastMatch[3] || '').trim().toLowerCase() === cleanSum.trim().toLowerCase();
+      const shouldMerge = sameHeading || deltaMins <= MERGE_WINDOW_MINUTES || milestoneCount >= MAX_DAILY_MILESTONES;
+
+      if (shouldMerge) {
+        const prevFiles = lastMatch[4]
+          ? lastMatch[4].replace(/^-\s*Archivos editados:\s*/i, '').split(',').map((s) => s.replace(/`/g, '').trim()).filter(Boolean)
+          : [];
+        const mergedFiles = [...new Set([...prevFiles, ...editedFiles])].slice(0, 12);
+        const mergedLine = mergedFiles.length > 0 ? `- Archivos editados: ${mergedFiles.map((f) => `\`${f}\``).join(', ')}` : '';
+        const prevSum = String(lastMatch[3] || '').trim();
+        const bestSum = (prevSum.length >= 22 && !/^Edicion en /i.test(prevSum) && (/^Edicion en /i.test(cleanSum) || cleanSum.length < 18))
+          ? prevSum
+          : cleanSum;
+        const replacement = `## ${timeStr} — ${bestSum}\n${mergedLine}`;
+        existing = existing.slice(0, lastMatch.index) + replacement + existing.slice(lastMatch.index + lastMatch[0].length);
+        fs.writeFileSync(filePath, existing, 'utf8');
+        return filePath;
+      }
     }
 
     const footerMarker = '\n---\n*Conexiones del Grafo:*';
@@ -391,7 +539,7 @@ async function main() {
       return;
     }
 
-    const vaultPath = fastCtx.resolveVaultFast();
+    const vaultPath = fastCtx.resolveVaultFast(settings);
     if (!vaultPath) { emit({}); return; }
 
     const projInfo = fastCtx.resolveProjectForWorkspace(vaultPath, { workspacePath });
@@ -402,15 +550,33 @@ async function main() {
 
     const convId = payload.conversationId || 'default';
     const state = workspaceRouter.loadHookState(convId);
-    const turn = analyzeLatestTurn(payload.transcriptPath, state.lastCheckpointStepIdx || 0, projInfo.wsRoot, vaultPath, fastCtx.trimWordBoundary);
+    const prevByteOffset = (state.transcriptPath === payload.transcriptPath && typeof state.lastCheckpointByteOffset === 'number')
+      ? state.lastCheckpointByteOffset
+      : 0;
+    const turn = analyzeLatestTurn(
+      payload.transcriptPath,
+      state.lastCheckpointStepIdx || 0,
+      prevByteOffset,
+      projInfo.wsRoot,
+      vaultPath,
+      fastCtx.trimWordBoundary
+    );
 
-    // Zero-spam gate: only record if workspace files were edited, turn is not a transient async-wait pause, and no manual session save occurred
-    if (turn.manualSessionSaved || turn.isTransientWait || turn.editedFiles.length === 0) {
+    // Zero-spam gate: only record if meaningful workspace files (not only .agents/ or trackers) were edited,
+    // turn is not a transient async-wait pause, and no manual session save occurred
+    const meaningfulFiles = turn.editedFiles.filter((f) => !NOISE_ONLY_FILE_RE.test(f));
+    if (turn.manualSessionSaved || turn.isTransientWait || meaningfulFiles.length === 0) {
+      if (turn.nextByteOffset > prevByteOffset && payload.transcriptPath) {
+        state.transcriptPath = payload.transcriptPath;
+        state.lastCheckpointByteOffset = turn.nextByteOffset;
+        if (turn.maxStepIdx > (state.lastCheckpointStepIdx || 0)) state.lastCheckpointStepIdx = turn.maxStepIdx;
+        workspaceRouter.saveHookState(convId, state);
+      }
       emit({});
       return;
     }
 
-    const filesHash = workspaceRouter.simpleHash(turn.editedFiles.slice().sort().join(','));
+    const filesHash = workspaceRouter.simpleHash(meaningfulFiles.slice().sort().join(','));
     const nowMs = Date.now();
     const tooSoon = state.lastCheckpointAt && (nowMs - state.lastCheckpointAt < MIN_CHECKPOINT_INTERVAL_MS);
     if (tooSoon && state.lastCheckpointFilesHash === filesHash) {
@@ -423,16 +589,20 @@ async function main() {
     const branchPrefix = branch && branch !== 'main' && branch !== 'master' ? `[${branch}] ` : '';
     const userPrompt = typeof payload.lastUserInput === 'string' ? payload.lastUserInput.replace(/\s+/g, ' ').trim() : '';
     const isVague = !userPrompt || userPrompt.length < 14 || VAGUE_PROMPT_RE.test(userPrompt);
-    const rawSummary = turn.agentSummary && (isVague || userPrompt.length > 90)
+    // Prefer agent's technical summary over colloquial user prompts for high-signal recall
+    const rawSummary = turn.agentSummary
       ? turn.agentSummary
       : (!isVague
           ? fastCtx.trimWordBoundary(userPrompt, 95)
-          : `Edicion en ${turn.editedFiles.slice(0, 4).join(', ')}`);
+          : `Edicion en ${meaningfulFiles.slice(0, 4).join(', ')}`);
     const summary = branchPrefix + rawSummary;
 
-    appendAutoCheckpoint(vaultPath, projectName, summary, turn.editedFiles, fastCtx.trimWordBoundary);
+    appendAutoCheckpoint(vaultPath, projectName, summary, meaningfulFiles, fastCtx.trimWordBoundary);
+    upsertProjectHotspot(vaultPath, projectName, summary, meaningfulFiles);
 
+    state.transcriptPath = payload.transcriptPath || state.transcriptPath || '';
     state.lastCheckpointStepIdx = turn.maxStepIdx;
+    state.lastCheckpointByteOffset = turn.nextByteOffset;
     state.lastCheckpointAt = nowMs;
     state.lastCheckpointFilesHash = filesHash;
     workspaceRouter.saveHookState(convId, state);

@@ -98,8 +98,12 @@ function stemFast(tok) {
   return tok;
 }
 
-function loadBridgeSettingsFast() {
+let _cachedBridgeSettings = null;
+
+function loadBridgeSettingsFast(forceReload = false) {
+  if (_cachedBridgeSettings && !forceReload) return _cachedBridgeSettings;
   const defaults = {
+    vaultPath: '',
     tokenProfile: 'balanced',
     sessionStartEnabled: true,
     autoRecall: true,
@@ -111,7 +115,10 @@ function loadBridgeSettingsFast() {
   };
   const bridgePath = path.join(os.homedir(), '.gemini', 'config', 'antigravity-obsidian.json');
   try {
-    if (!fs.existsSync(bridgePath)) return defaults;
+    if (!fs.existsSync(bridgePath)) {
+      _cachedBridgeSettings = defaults;
+      return defaults;
+    }
     const cfg = JSON.parse(fs.readFileSync(bridgePath, 'utf8'));
     const profile = ['ultra', 'balanced', 'full'].includes(String(cfg.tokenProfile || '').toLowerCase())
       ? String(cfg.tokenProfile).toLowerCase()
@@ -122,7 +129,8 @@ function loadBridgeSettingsFast() {
       full: { sessionStartMaxChars: 1400, recallMaxChars: 760, recallLimit: 2, memoriesLimit: 4 },
     };
     const p = presets[profile];
-    return {
+    _cachedBridgeSettings = {
+      vaultPath: typeof cfg.vaultPath === 'string' ? cfg.vaultPath : '',
       tokenProfile: profile,
       sessionStartEnabled: cfg.sessionStartEnabled !== false,
       autoRecall: cfg.autoRecall !== false,
@@ -134,21 +142,19 @@ function loadBridgeSettingsFast() {
       recallLimit: p.recallLimit,
       memoriesLimit: p.memoriesLimit,
     };
+    return _cachedBridgeSettings;
   } catch (e) {
     return defaults;
   }
 }
 
-function resolveVaultFast() {
+function resolveVaultFast(preloadedSettings = null) {
   if (process.env.OBSIDIAN_VAULT_PATH && fs.existsSync(process.env.OBSIDIAN_VAULT_PATH)) {
     return process.env.OBSIDIAN_VAULT_PATH;
   }
-  const bridgePath = path.join(os.homedir(), '.gemini', 'config', 'antigravity-obsidian.json');
-  if (fs.existsSync(bridgePath)) {
-    try {
-      const cfg = JSON.parse(fs.readFileSync(bridgePath, 'utf8'));
-      if (cfg.vaultPath && fs.existsSync(cfg.vaultPath)) return cfg.vaultPath;
-    } catch (e) {}
+  const settings = preloadedSettings || loadBridgeSettingsFast();
+  if (settings && settings.vaultPath && fs.existsSync(settings.vaultPath)) {
+    return settings.vaultPath;
   }
   try {
     const { getActiveOrConfiguredVault } = require('./vault-detector');
@@ -167,8 +173,12 @@ function resolveWorkspaceRoot(startPath) {
     }
   } catch (e) {}
 
+  const homeNorm = normalizePath(os.homedir());
   let checkDir = current;
   while (checkDir) {
+    const checkNorm = normalizePath(checkDir);
+    // Never climb into user home (~/.agents is global, not a project root)
+    if (checkNorm === homeNorm || isNonProjectDir(checkDir)) break;
     if (fs.existsSync(path.join(checkDir, '.agents')) || fs.existsSync(path.join(checkDir, '.git'))) {
       return checkDir;
     }
@@ -361,6 +371,13 @@ function resolveProjectForWorkspace(vaultPath, options = {}) {
       const archTxt = fs.readFileSync(archFile, 'utf8');
       const fmProj = archTxt.match(/^project:\s*["']?([^"'\r\n]+)["']?/m);
       if (fmProj && fmProj[1].trim()) aliases.add(fmProj[1].trim().toLowerCase());
+      const fmAliasesInline = archTxt.match(/^aliases:\s*\[([^\]]+)\]/m);
+      if (fmAliasesInline) {
+        for (const a of fmAliasesInline[1].split(',')) {
+          const ca = a.replace(/["']/g, '').trim().toLowerCase();
+          if (ca.length >= 2) aliases.add(ca);
+        }
+      }
       const fmTitle = archTxt.match(/^title:\s*["']?(?:Proyecto:\s*)?([^"'\r\n]+)["']?/m);
       if (fmTitle && fmTitle[1].trim()) {
         const cleanTitle = fmTitle[1].replace(/^Arquitectura\s*[—–-]\s*/i, '').trim();
@@ -553,7 +570,7 @@ function deduplicateSkillsListFast(skillsList) {
   return [...byName.values()];
 }
 
-function loadContextManifestFast(vaultPath) {
+function loadContextManifestFast(vaultPath, options = {}) {
   if (!vaultPath) return null;
   const manifestPath = path.join(vaultPath, 'context-manifest.json');
   let manifest = null;
@@ -565,6 +582,11 @@ function loadContextManifestFast(vaultPath) {
     } catch (e) {
       manifest = null;
     }
+  }
+
+  const freshnessSkipMs = typeof options.freshnessSkipMs === 'number' ? options.freshnessSkipMs : 0;
+  if (manifest && freshnessSkipMs > 0 && manifestMtime > 0 && (Date.now() - manifestMtime) < freshnessSkipMs) {
+    return manifest;
   }
 
   // Freshness overlay: pick up manual/newer Obsidian notes in 00_Agente/Memorias/ (<2ms)
@@ -749,7 +771,7 @@ function recallMemoriesFast(vaultPath, queryText, options = {}) {
   const qTokens = tokenizeQueryFast(queryText);
   if (qTokens.length === 0) return [];
 
-  const manifest = loadContextManifestFast(vaultPath);
+  const manifest = loadContextManifestFast(vaultPath, { freshnessSkipMs: options.freshnessSkipMs || 0 });
   const memList = (manifest && Array.isArray(manifest.memories)) ? manifest.memories : [];
   const skillList = (manifest && Array.isArray(manifest.skills) && options.includeSkills !== false)
     ? deduplicateSkillsListFast(manifest.skills)
@@ -887,6 +909,11 @@ function recallMemoriesFast(vaultPath, queryText, options = {}) {
     }
 
     const isSkill = d.m._kind === 'skill';
+    const skillNameLower = isSkill ? String(d.m.skillName || d.m.title || '').toLowerCase().trim() : '';
+    // Never self-recall the plugin's own meta-skill unless user explicitly invokes /obsidian or admin/MCP config
+    if (isSkill && skillNameLower === 'antigravity-obsidian' && !/(?:\/obsidian\b|\bobsidian_admin\b|\bobsidian_vault\b|\bmcp_config\b)/i.test(queryText)) {
+      continue;
+    }
     const isExactSkillName = isSkill && matchesWholeEntityFast(queryNorm, d.m.skillName || d.m.title);
     const mProj = (d.m.project || '').toLowerCase().trim();
     const isSameProject = aliasSet.size > 0 && matchesAnyAlias(mProj, aliasSet, aliasSlugs);
@@ -927,14 +954,16 @@ function recallMemoriesFast(vaultPath, queryText, options = {}) {
         else if (ageDays > 180) score *= 0.85;
       }
     }
-    // Penalize stale memories whose referenced workspace files no longer exist
+    // Verify referencedPaths against live workspace (penalize stale memories, keep verified file pointers)
     const wsCheckRoot = options.wsRoot || (options.workspacePath ? resolveWorkspaceRoot(options.workspacePath) : null);
+    let verifiedFiles = [];
     if (wsCheckRoot && isSameProject && Array.isArray(d.m.referencedPaths) && d.m.referencedPaths.length > 0) {
-      const existingCount = d.m.referencedPaths.filter((rel) => fs.existsSync(path.join(wsCheckRoot, rel))).length;
-      if (existingCount === 0) score *= 0.5;
+      verifiedFiles = d.m.referencedPaths.filter((rel) => fs.existsSync(path.join(wsCheckRoot, rel))).slice(0, 3);
+      if (verifiedFiles.length === 0) score *= 0.5;
     }
-    // Penalize unrelated project notes unless explicitly named in prompt or match is very strong
-    if (aliasSet.size > 0 && mProj && !isSameProject && !isExplicitNamedProject && !isExactSkillName && score < 8.5) continue;
+    // Strict cross-project isolation: never leak another project's notes/skills via generic words
+    // (e.g. "memoria", "vault", "api"); require explicit project or exact skill name in prompt.
+    if (aliasSet.size > 0 && mProj && !isSameProject && !isExplicitNamedProject && !isExactSkillName) continue;
 
     // Extract focused context snippet around matched term in bodyExcerpt
     let snippet = '';
@@ -960,6 +989,7 @@ function recallMemoriesFast(vaultPath, queryText, options = {}) {
       summary: (d.m.summary || '').replace(/\s+/g, ' ').trim(),
       snippet,
       relPath: d.m.relPath || '',
+      files: verifiedFiles.length > 0 ? verifiedFiles : undefined,
       links: Array.isArray(d.m.links) ? d.m.links : [],
       score: Math.round(score * 100) / 100,
     });
@@ -1144,6 +1174,87 @@ function readCompactCoreMemoryFast(vaultPath, maxChars = 220) {
   }
 }
 
+function readProjectCodeMapFast(archFile, maxChars = 240) {
+  if (!archFile || !fs.existsSync(archFile)) return '';
+  try {
+    const raw = fs.readFileSync(archFile, 'utf8');
+    const secM = raw.match(/##\s*Mapa del C[oó]digo[^\r\n]*\r?\n([\s\S]*?)(?=\r?\n##\s|\r?\n---|$)/i);
+    if (!secM || !secM[1]) return '';
+    const parts = [];
+    for (const line of secM[1].split(/\r?\n/)) {
+      const clean = line.replace(/^-\s*/, '').replace(/\*\*([^*]+)\*\*:\s*/g, '$1: ').replace(/`/g, '').trim();
+      if (clean) parts.push(clean);
+    }
+    if (parts.length === 0) return '';
+    return trimWordBoundary(parts.join(' | '), maxChars);
+  } catch (e) {
+    return '';
+  }
+}
+
+function recallHotspotsFast(vaultPath, queryText, options = {}) {
+  const archFile = options.archFile || (vaultPath && options.project
+    ? path.join(vaultPath, '02_Proyectos', sanitizeFilename(options.project), 'ARCHITECTURE.md')
+    : null);
+  if (!archFile || !fs.existsSync(archFile)) return [];
+  const qTokens = tokenizeQueryFast(queryText);
+  if (qTokens.length === 0) return [];
+
+  const qStems = qTokens.map((t) => stemFast(t));
+  const excludeSet = new Set((options.excludeKeys || []).map((k) => String(k).toLowerCase()));
+  const wsRoot = options.wsRoot || null;
+  const limit = Math.min(Math.max(Number(options.limit) || 2, 1), 3);
+
+  try {
+    const raw = fs.readFileSync(archFile, 'utf8');
+    const secM = raw.match(/##\s*Hotspots Activos[^\r\n]*\r?\n([\s\S]*?)(?=\r?\n##\s|\r?\n---|$)/i);
+    if (!secM || !secM[1]) return [];
+
+    const scored = [];
+    for (const line of secM[1].split(/\r?\n/)) {
+      const lm = line.match(/^-\s*\*\*([^*]+)\*\*:\s*(.+)$/);
+      if (!lm) continue;
+      const topic = lm[1].trim();
+      const dedupeKey = `map:${topic.toLowerCase()}`;
+      if (excludeSet.has(dedupeKey)) continue;
+
+      const rawFiles = lm[2].split(',').map((s) => s.replace(/`/g, '').trim()).filter(Boolean);
+      const validFiles = wsRoot
+        ? rawFiles.filter((rel) => {
+            if (rel.includes('/')) return fs.existsSync(path.join(wsRoot, rel));
+            return true;
+          })
+        : rawFiles;
+      if (validFiles.length === 0) continue;
+
+      const normTopic = stripAccents(topic).toLowerCase();
+      const normFiles = stripAccents(validFiles.join(' ')).toLowerCase();
+      let hits = 0;
+      let score = 0;
+      for (let i = 0; i < qTokens.length; i++) {
+        const tok = qTokens[i];
+        const stem = qStems[i];
+        if (normTopic.includes(tok) || (stem.length >= 4 && normTopic.includes(stem))) {
+          hits++;
+          score += 3;
+        } else if (normFiles.includes(tok) || (stem.length >= 4 && normFiles.includes(stem))) {
+          hits++;
+          score += 2;
+        }
+      }
+      if (hits === 0) continue;
+      if (hits >= 2 || (hits === 1 && score >= 3 && qTokens.some((t) => t.length >= 5 && normTopic.includes(t)))) {
+        scored.push({ topic, files: validFiles.slice(0, 4), dedupeKey, score });
+      }
+    }
+
+    scored.sort((a, b) => b.score - a.score);
+    return scored.slice(0, limit);
+  } catch (e) {
+    return [];
+  }
+}
+
 function getProjectContextSnapshotFast(vaultPath, options = {}) {
   const maxChars = typeof options.maxChars === 'number' && options.maxChars > 0 ? options.maxChars : 1400;
   const resolved = resolveProjectForWorkspace(vaultPath, options);
@@ -1190,6 +1301,13 @@ function getProjectContextSnapshotFast(vaultPath, options = {}) {
     hasProjectData = true;
   }
 
+  // 2.5. Compact Repo GPS Map (entrypoints, key modules & build/test/deploy commands)
+  const mapLine = readProjectCodeMapFast(archFile, 240);
+  if (mapLine) {
+    prioritized.push({ priority: 2.5, line: `Mapa: ${mapLine}` });
+    hasProjectData = true;
+  }
+
   // 3. Last session checkpoint (most recent milestone + edited files)
   const sesLine = findLatestSessionLine(vaultPath, projectName, aliases);
   if (sesLine) {
@@ -1220,18 +1338,8 @@ function getProjectContextSnapshotFast(vaultPath, options = {}) {
     }
   }
 
-  // 6. Local & vault project skills
+  // 6. Vault-only project skills (skip local .agents/skills/ since Antigravity already lists them natively)
   const skillNames = new Set();
-  if (wsRoot) {
-    const wsSkillsDir = path.join(wsRoot, '.agents', 'skills');
-    if (fs.existsSync(wsSkillsDir)) {
-      try {
-        for (const d of fs.readdirSync(wsSkillsDir, { withFileTypes: true })) {
-          if (d.isDirectory()) skillNames.add(d.name);
-        }
-      } catch (e) {}
-    }
-  }
   const vaultProjSkillsDir = path.join(vaultPath, '02_Proyectos', sanitizeFilename(projectName), 'Skills');
   if (fs.existsSync(vaultProjSkillsDir)) {
     try {
@@ -1241,7 +1349,7 @@ function getProjectContextSnapshotFast(vaultPath, options = {}) {
     } catch (e) {}
   }
   if (skillNames.size > 0) {
-    prioritized.push({ priority: 6, line: `Skills del proyecto: ${[...skillNames].slice(0, 8).join(', ')}` });
+    prioritized.push({ priority: 6, line: `Skills vault: ${[...skillNames].slice(0, 8).join(', ')}` });
     hasProjectData = true;
   }
 
@@ -1302,5 +1410,7 @@ module.exports = {
   listProjectRulesFast,
   listProjectMemoriesFast,
   recallMemoriesFast,
+  recallHotspotsFast,
+  readProjectCodeMapFast,
   getProjectContextSnapshotFast,
 };

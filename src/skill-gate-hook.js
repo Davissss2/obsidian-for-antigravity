@@ -12,16 +12,18 @@
  */
 
 const fs = require('fs');
+const os = require('os');
+const path = require('path');
 
-const READ_TOOL_NAME_RE = /^(?:read_file|view_file|read_slices|mcp_agy-fast_fast_read_slices|obsidian_skill|obsidian_skill_get|skill_get|call_mcp_tool)$/i;
-const MCP_READ_SKILL_TOOL_RE = /^(?:obsidian_skill|obsidian_skill_get|skill_get|read_slices|fast_read_slices)$/i;
+const READ_TOOL_NAME_RE = /^(?:read_file|view_file|read_slices|mcp_agy-fast_fast_read_slices|obsidian_read|obsidian_skill|obsidian_skill_get|skill_get|call_mcp_tool)$/i;
+const MCP_READ_SKILL_TOOL_RE = /^(?:obsidian_read|obsidian_skill|obsidian_skill_get|skill_get|read_slices|fast_read_slices)$/i;
 const MCP_EDIT_TOOL_RE = /^(?:apply_edits|fast_apply_edits|edit_file|write_file)$/i;
 
 function emit(obj) {
   process.stdout.write(JSON.stringify(obj) + '\n');
 }
 
-function readStdin(timeoutMs = 500) {
+function readStdin(timeoutMs = 350) {
   return new Promise((resolve) => {
     let data = '';
     let done = false;
@@ -156,6 +158,8 @@ function matchToolCallAgainstSkills(toolCall, requiredSkills, readSet) {
         || blob === nLower
         || blob.includes(`"skill_name":"${nLower}"`)
         || blob.includes(`"skill_name": "${nLower}"`)
+        || blob.includes(`"skill":"${nLower}"`)
+        || blob.includes(`"skill": "${nLower}"`)
         || (reqPathNorm && blob.includes(reqPathNorm))
       ) {
         readSet.add(req.name);
@@ -219,6 +223,17 @@ function collectReadSkillsFromTranscript(transcriptPath, requiredSkills, startOf
   return { readSet, nextOffset };
 }
 
+function hasAnySkillGateConfigured() {
+  try {
+    const routesPath = path.join(os.homedir(), '.gemini', 'config', 'workspace-routes.json');
+    if (!fs.existsSync(routesPath)) return false;
+    const raw = fs.readFileSync(routesPath, 'utf8');
+    return /"(?:enforceSkillRead|enforceBeforeEdit)"\s*:\s*true/.test(raw);
+  } catch (e) {
+    return true;
+  }
+}
+
 function isCallMcpEditTool(toolCall) {
   if (!toolCall || String(toolCall.name || '').toLowerCase() !== 'call_mcp_tool') return true;
   const tName = unquoteJsonString(String((toolCall.args && (toolCall.args.ToolName || toolCall.args.toolName)) || '')).toLowerCase();
@@ -246,6 +261,12 @@ async function main() {
 
     // Never block edits that manage .agents/ itself
     if (isEditingAgentsConfig(payload.toolCall)) {
+      emit({ decision: 'allow' });
+      return;
+    }
+
+    // 0-require fast-exit: skip loading 44 KB workspace-router when no route/trigger enables gating
+    if (!hasAnySkillGateConfigured()) {
       emit({ decision: 'allow' });
       return;
     }

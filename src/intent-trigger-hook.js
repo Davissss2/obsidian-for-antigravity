@@ -13,11 +13,13 @@
  * - Always fails open returning {}.
  */
 
+const TRIVIAL_PROMPT_RE = /^(?:\/(?:compact|plan|clear|help|goal|boost|caveman|status|grill-me)\b[\s]*|(?:ok|vale|si|sí|no|sigue|hazlo|dale|aplica(?:lo)?|continua|continúa|perfecto|genial|listo|adelante|gracias|go|yes|continue|proceed|do it)[\s.,!?¡¿]*)$/i;
+
 function emit(obj) {
   process.stdout.write(JSON.stringify(obj) + '\n');
 }
 
-function readStdin(timeoutMs = 500) {
+function readStdin(timeoutMs = 350) {
   return new Promise((resolve) => {
     let data = '';
     let done = false;
@@ -51,12 +53,13 @@ async function main() {
     }
 
     const prompt = typeof payload.lastUserInput === 'string' ? payload.lastUserInput.trim() : '';
-    if (!prompt) { emit({}); return; }
+    if (!prompt || prompt.length < 3 || TRIVIAL_PROMPT_RE.test(prompt)) { emit({}); return; }
 
-    // Lazy-load heavy modules only on turn 0 with non-empty prompt
+    // Lazy-load modules only on turn 0 with meaningful non-trivial prompt
     const workspaceRouter = require('./workspace-router');
     const fastCtx = require('./project-context-fast');
 
+    const hasInvocationNum = typeof payload.invocationNum === 'number';
     const convId = payload.conversationId || 'default';
     const promptHash = workspaceRouter.simpleHash(prompt);
     const state = workspaceRouter.loadHookState(convId);
@@ -72,10 +75,14 @@ async function main() {
       ? wsCandidates[0]
       : (typeof payload.cwd === 'string' ? payload.cwd : '');
 
+    let stateDirty = !hasInvocationNum;
     state.lastPromptHash = promptHash;
 
+    // Single routes config load shared across intent triggers & workspace route check
+    const routesCfg = workspaceRouter.loadRoutesConfig();
+
     // 1. Dynamic intent skill triggers
-    const hits = workspaceRouter.matchIntentTriggers(prompt, workspacePath);
+    const hits = workspaceRouter.matchIntentTriggers(prompt, workspacePath, routesCfg);
     const freshHits = hits.filter((h) => h.repeatPerTurn || !state.firedTriggers.includes(h.id));
 
     const lines = [];
@@ -87,7 +94,10 @@ async function main() {
 
       for (const h of freshHits) {
         ids.push(h.id);
-        if (!h.repeatPerTurn) state.firedTriggers.push(h.id);
+        if (!h.repeatPerTurn) {
+          state.firedTriggers.push(h.id);
+          stateDirty = true;
+        }
         for (const s of h.skills) {
           if (seenSkills.has(s.name)) continue;
           seenSkills.add(s.name);
@@ -96,6 +106,7 @@ async function main() {
             if (!Array.isArray(state.pendingSkills)) state.pendingSkills = [];
             if (!state.pendingSkills.some((p) => p && p.name === s.name)) {
               state.pendingSkills.push({ name: s.name, path: s.path });
+              stateDirty = true;
             }
           }
         }
@@ -116,20 +127,43 @@ async function main() {
     const settings = fastCtx.loadBridgeSettingsFast();
     let route = null;
     try {
-      route = workspacePath ? workspaceRouter.resolveWorkspaceRoute(workspacePath) : null;
+      route = workspacePath ? workspaceRouter.resolveWorkspaceRoute(workspacePath, routesCfg) : null;
     } catch (e) {}
     const skipObsidianCtx = !settings.autoRecall || !!(route && route.matched && route.obsidianContext === false);
 
     if (!skipObsidianCtx && prompt.length >= 6) {
-      const vaultPath = fastCtx.resolveVaultFast();
+      const vaultPath = fastCtx.resolveVaultFast(settings);
       if (vaultPath) {
         const projInfo = fastCtx.resolveProjectForWorkspace(vaultPath, { workspacePath });
+        // 2a. Zero-Scan Hotspot File-Pointer Recall (points agent directly to relevant files)
+        const hotspots = typeof fastCtx.recallHotspotsFast === 'function'
+          ? fastCtx.recallHotspotsFast(vaultPath, prompt, {
+              project: projInfo.projectName,
+              archFile: projInfo.archFile,
+              wsRoot: projInfo.wsRoot,
+              limit: 2,
+              excludeKeys: state.recalledMemories || [],
+            })
+          : [];
+        if (hotspots.length > 0) {
+          if (!Array.isArray(state.recalledMemories)) state.recalledMemories = [];
+          const mapItems = [];
+          for (const hs of hotspots) {
+            state.recalledMemories.push(hs.dedupeKey);
+            stateDirty = true;
+            mapItems.push(`${hs.topic} -> ${hs.files.join(', ')}`);
+          }
+          lines.push(`[Obsidian Map] ${mapItems.join(' | ')}`);
+        }
+
+        // 2b. Semantic memory & skill recall (strict project isolation + verified file pointers)
         const recalled = fastCtx.recallMemoriesFast(vaultPath, prompt, {
           project: projInfo.projectName,
           aliases: projInfo.aliases,
           wsRoot: projInfo.wsRoot,
           limit: settings.recallLimit,
           excludeTitles: state.recalledMemories || [],
+          freshnessSkipMs: 45000,
         });
         if (recalled.length > 0) {
           if (!Array.isArray(state.recalledMemories)) state.recalledMemories = [];
@@ -138,6 +172,7 @@ async function main() {
           for (const m of recalled) {
             const dedupeKey = m.kind === 'skill' ? `skill:${m.skillName || m.title}` : m.title;
             state.recalledMemories.push(dedupeKey);
+            stateDirty = true;
             const detail = m.takeaway
               ? fastCtx.trimWordBoundary(m.takeaway, 120)
               : (m.summary && m.summary.length >= 16
@@ -146,10 +181,11 @@ async function main() {
             if (m.kind === 'skill') {
               const sName = m.skillName || m.title;
               const secArg = m.suggestedSection ? `, section="${m.suggestedSection}"` : '';
-              skillItems.push(`"${sName}" -> obsidian_skill(action="get", skill_name="${sName}"${secArg})${detail ? ` (${detail})` : ''}`);
+              skillItems.push(`"${sName}" -> obsidian_read(skill="${sName}"${secArg})${detail ? ` (${detail})` : ''}`);
             } else {
               const viaTag = m.viaGraph ? ` [via [[${m.viaGraph}]]]` : '';
-              memItems.push(`[[${m.title}]]${viaTag}${detail ? `: ${detail}` : ''}`);
+              const filesTag = Array.isArray(m.files) && m.files.length > 0 ? ` [files: ${m.files.join(', ')}]` : '';
+              memItems.push(`[[${m.title}]]${viaTag}${detail ? `: ${detail}` : ''}${filesTag}`);
             }
           }
           if (skillItems.length > 0) {
@@ -162,7 +198,9 @@ async function main() {
       }
     }
 
-    workspaceRouter.saveHookState(convId, state);
+    if (stateDirty) {
+      workspaceRouter.saveHookState(convId, state);
+    }
 
     if (lines.length === 0) {
       emit({});

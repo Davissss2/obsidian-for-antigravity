@@ -174,12 +174,13 @@ async function main() {
   assert.strictEqual(installedManifest.displayName, 'Obsidian Brain');
   assert.strictEqual(fs.existsSync(path.join(pluginRes.pluginDir, 'assets', 'logo.svg')), true, 'assets/logo.svg must be installed in plugin dir');
 
-  // Verify all 10 model-visible canonical MCP tool schemas are installed (app-only + consolidated legacy excluded)
+  // Verify all 4 model-visible canonical MCP tool schemas are installed (app-only + consolidated legacy excluded)
   const ideSchemasDir = path.join(fakeHome, '.gemini', 'antigravity-ide', 'mcp', 'antigravity-obsidian');
   const installedSchemas = fs.readdirSync(ideSchemasDir).filter((f) => f.endsWith('.json'));
-  assert.strictEqual(installedSchemas.length, 10, `expected 10 model-visible MCP schemas, got ${installedSchemas.length}`);
+  assert.strictEqual(installedSchemas.length, 4, `expected 4 model-visible MCP schemas, got ${installedSchemas.length}`);
   assert.strictEqual(installedSchemas.includes('obsidian_ui_action.json'), false, 'app-only MCP tool must not be written to model schemas');
   assert.strictEqual(installedSchemas.includes('obsidian_search.json'), false, 'consolidated legacy schema must not remain on disk');
+  assert.strictEqual(installedSchemas.includes('obsidian_triage.json'), false, 'superseded 10-tool schema must not remain on disk');
 
   // Verify standalone ZIP bundle installer layout (install-plugin.js beside scripts/ without src/)
   const fakeBundleDir = path.join(tmpRoot, 'zip-bundle');
@@ -848,8 +849,10 @@ async function main() {
   assert.ok(mcpResponses[1].result.capabilities.resources, 'MCP initialize must declare resources capability for MCP App');
 
   const tools = mcpResponses[2].result.tools;
-  assert.strictEqual(tools.length, 11);
-  assert.strictEqual(new Set(tools.map((t) => t.name)).size, 11);
+  assert.strictEqual(tools.length, 5, 'v1.15.0 must expose 4 model-visible tools + 1 app-only UI action');
+  assert.strictEqual(new Set(tools.map((t) => t.name)).size, 5);
+  const visibleSchemaBytes = Buffer.byteLength(JSON.stringify(tools.filter((t) => t.name !== 'obsidian_ui_action')), 'utf8');
+  assert.ok(visibleSchemaBytes < 2600, `4-tool visible MCP schema must stay <2.6KB, got ${visibleSchemaBytes}B`);
   const hubTool = tools.find((t) => t.name === 'obsidian_hub_ui');
   assert.strictEqual(hubTool._meta.ui.resourceUri, 'ui://obsidian/hub.html');
   assert.strictEqual(hubTool._meta['com.google.antigravity/ui'].entrypoints.length, 2);
@@ -1022,7 +1025,7 @@ async function main() {
   });
   assert.strictEqual(betaHookOut.code, 0);
   const betaHookMsg = JSON.parse(betaHookOut.out).injectSteps[0].systemMessage.systemMessage;
-  assert.ok(betaHookMsg.includes('[Obsidian Skill Recall]') && betaHookMsg.includes('obsidian_skill(action="get", skill_name="beta", section="Credenciales")'), `PreInvocation must inject actionable section-targeted skill recall for beta, got: ${betaHookMsg}`);
+  assert.ok(betaHookMsg.includes('[Obsidian Skill Recall]') && betaHookMsg.includes('obsidian_read(skill="beta", section="Credenciales")'), `PreInvocation must inject actionable section-targeted skill recall for beta, got: ${betaHookMsg}`);
   assert.strictEqual(betaHookMsg.includes('tercocer'), false, `PreInvocation must not inject sibling noise tercocer when user asked for beta: ${betaHookMsg}`);
 
   // Bounded getSkill() + section extraction + bloatedSkills hygiene (>25 KB)
@@ -1110,8 +1113,136 @@ async function main() {
     vaultPath: fakeVault, aiName: 'Pedro', userCallsign: 'User', personality: '', personalityConfigured: true,
     proactiveLookup: true, autoSave: true, isEn: true, tokenProfile: 'balanced',
   });
-  assert.ok(ruleEsCheck.includes('credenciales') && ruleEsCheck.includes('obsidian_skill(get)'), 'ES AGENTS.md must instruct querying Obsidian before claiming missing credentials');
-  assert.ok(ruleEnCheck.includes('credentials') && ruleEnCheck.includes('obsidian_skill(get)'), 'EN AGENTS.md must instruct querying Obsidian before claiming missing credentials');
+  assert.ok(ruleEsCheck.includes('credenciales') && ruleEsCheck.includes('obsidian_read'), 'ES AGENTS.md must instruct querying Obsidian via obsidian_read before claiming missing credentials');
+  assert.ok(ruleEnCheck.includes('credentials') && ruleEnCheck.includes('obsidian_read'), 'EN AGENTS.md must instruct querying Obsidian via obsidian_read before claiming missing credentials');
+
+  // v1.15.0: duplicateSkills detection (multi-scope + similar content), 12KB bloat threshold,
+  // compactSkill() backup+history split+local sync, auto-takeaway, bloatWarning, and auto-toggle skill-gate
+  const dupGlobalDir = path.join(fakeHome, '.gemini', 'config', 'skills', 'dup-scope-skill');
+  const dupWsDir = path.join(fakeWs, '.agents', 'skills', 'dup-scope-skill');
+  fs.mkdirSync(dupGlobalDir, { recursive: true });
+  fs.mkdirSync(dupWsDir, { recursive: true });
+  const sharedSkillBody = '---\nname: dup-scope-skill\ndescription: Shared test skill\n---\n# Shared\n' + 'Regla operativa critica servidor produccion nginx php mariadb backup. '.repeat(25);
+  fs.writeFileSync(path.join(dupGlobalDir, 'SKILL.md'), sharedSkillBody, 'utf8');
+  fs.writeFileSync(path.join(dupWsDir, 'SKILL.md'), sharedSkillBody, 'utf8');
+  fs.writeFileSync(path.join(fakeVault, '01_Skills', 'clone-beta.md'), hugeBody.replace('huge-beta', 'clone-beta'), 'utf8');
+
+  const v115Audit = syncEngine.consolidateVault(fakeVault, { dryRun: true, workspacePath: fakeWs });
+  assert.ok(Array.isArray(v115Audit.duplicateSkills) && v115Audit.duplicateSkills.some((d) => d.kind === 'multi-scope' && d.skillA === 'dup-scope-skill'), 'consolidateVault must detect multi-scope duplicate skills');
+  assert.ok(v115Audit.duplicateSkills.some((d) => d.kind === 'similar-content'), 'consolidateVault must detect near-duplicate skill bodies');
+
+  // Compact huge-beta -> slim active skill retaining Credenciales + searchable history memory + backup in 99_Archivo/Skills/
+  const localHugeDir = path.join(fakeHome, '.gemini', 'config', 'skills', 'huge-beta');
+  fs.mkdirSync(localHugeDir, { recursive: true });
+  fs.writeFileSync(path.join(localHugeDir, 'SKILL.md'), hugeBody, 'utf8');
+  const compactRes = syncEngine.compactSkill(fakeVault, 'huge-beta', { workspacePath: fakeWs });
+  assert.strictEqual(compactRes.status, 'ok', 'compactSkill must succeed on huge-beta');
+  assert.ok(compactRes.afterKB < 8 && compactRes.savedTokensApprox > 4000, `compactSkill must slash size & tokens, got ${JSON.stringify(compactRes)}`);
+  assert.ok(fs.existsSync(compactRes.backupPath), 'compactSkill must back up original in 99_Archivo/Skills/');
+  assert.ok(fs.existsSync(compactRes.historyNotePath), 'compactSkill must write searchable history note in 00_Agente/Memorias/');
+  const slimmedVaultSkill = fs.readFileSync(hugeSkillPath, 'utf8');
+  assert.ok(slimmedVaultSkill.includes('ssh huge44') && slimmedVaultSkill.includes('[[Historico Skill - huge-beta]]'), 'slimmed skill must keep Credenciales and link history note');
+  const slimmedLocalSkill = fs.readFileSync(path.join(localHugeDir, 'SKILL.md'), 'utf8');
+  assert.ok(slimmedLocalSkill.length < 8500 && slimmedLocalSkill.includes('ssh huge44'), 'compactSkill must sync slimmed content to local SKILL.md');
+
+  // Auto-takeaway on saveNewMemory + >12KB bloatWarning & Prompt-Cache immutable description on saveHermesSkill
+  const autoTkMem = syncEngine.saveNewMemory(fakeVault, {
+    title: 'Auto Takeaway Test',
+    summary: 'Siempre usar prepared statements en PostgreSQL para evitar SQL injection.',
+    content: 'Detalles de seguridad SQL.',
+    project: 'my-cool-app',
+  });
+  assert.ok(/^takeaway:\s*"Siempre usar prepared statements/m.test(fs.readFileSync(autoTkMem.path, 'utf8')), 'saveNewMemory must auto-generate takeaway');
+  const bloatSaveRes = syncEngine.saveHermesSkill(fakeVault, { skill_name: 'warn-big-skill', content: '# Big\n' + 'detalle operativo '.repeat(900) });
+  assert.ok(bloatSaveRes.sizeKB > 12 && bloatSaveRes.bloatWarning, 'saveHermesSkill must emit bloatWarning >12 KB');
+  const globalWarnSkill = path.join(fakeHome, '.gemini', 'config', 'skills', 'warn-big-skill', 'SKILL.md');
+  const descV1 = fs.readFileSync(globalWarnSkill, 'utf8').match(/^description:\s*>\r?\n\s+([^\r\n]+)/m)[1];
+  assert.ok(!/Version:\s*[0-9.]+/i.test(descV1), 'global SKILL.md frontmatter description must NOT embed mutable Version (protects Prompt Cache)');
+  syncEngine.saveHermesSkill(fakeVault, { skill_name: 'warn-big-skill', content: '# Big v2\n' + 'detalle operativo '.repeat(900) });
+  const descV2 = fs.readFileSync(globalWarnSkill, 'utf8').match(/^description:\s*>\r?\n\s+([^\r\n]+)/m)[1];
+  assert.strictEqual(descV2, descV1, 'global SKILL.md frontmatter description must remain cache-immutable across version bumps');
+
+  // Direct verification of new 4-tool canonical MCP surface (obsidian_read, obsidian_save, obsidian_admin)
+  const mcpServerMod = require(path.join(pluginRes.pluginDir, 'scripts', 'mcp-server.js'));
+  const prevVaultEnv = process.env.OBSIDIAN_VAULT_PATH;
+  process.env.OBSIDIAN_VAULT_PATH = fakeVault;
+  try {
+    const readSkillRes = await mcpServerMod.executeTool('obsidian_read', { skill: 'beta', section: 'Credenciales' });
+    assert.ok(!readSkillRes.isError && readSkillRes.content[0].text.includes('serv38'), 'obsidian_read(skill, section) must return targeted credentials');
+    const readCtxRes = await mcpServerMod.executeTool('obsidian_read', { mode: 'context', workspacePath: fakeWs });
+    assert.ok(!readCtxRes.isError && readCtxRes.content[0].text.includes('my-cool-app'), 'obsidian_read(mode=context) must return project snapshot');
+    const saveMemRes = await mcpServerMod.executeTool('obsidian_save', { kind: 'memory', title: 'Unified Save Test', summary: 'Guardado via obsidian_save unificado.', content: 'Detalle tecnico.', project: 'my-cool-app' });
+    assert.ok(!saveMemRes.isError && saveMemRes.content[0].text.includes('Unified Save Test'), 'obsidian_save(kind=memory) must save cleanly');
+    const adminStatusRes = await mcpServerMod.executeTool('obsidian_admin', { action: 'status' });
+    assert.ok(!adminStatusRes.isError && adminStatusRes.content[0].text.includes('"connected":true'), 'obsidian_admin(status) must return vault status');
+
+    // Zero-Scan Memory tests: buildRepoMapFast, SessionStart Mapa:, Stop Hotspots, PreInvocation [Obsidian Map],
+    // obsidian_read(mode=map), and strict anti-leak (block antigravity-obsidian self-recall & unrelated project skills)
+    const monoWs = path.join(tmpRoot, 'mono-erp');
+    fs.mkdirSync(path.join(monoWs, 'apps', 'api', 'src'), { recursive: true });
+    fs.mkdirSync(path.join(monoWs, 'apps', 'web', 'src'), { recursive: true });
+    fs.mkdirSync(path.join(monoWs, 'scripts'), { recursive: true });
+    fs.writeFileSync(path.join(monoWs, 'package.json'), JSON.stringify({ name: 'mono-erp', scripts: { test: 'node test.js', build: 'tsc' } }), 'utf8');
+    fs.writeFileSync(path.join(monoWs, 'apps', 'api', 'src', 'main.ts'), 'console.log("api");', 'utf8');
+    fs.writeFileSync(path.join(monoWs, 'apps', 'api', 'src', 'presupuestos.service.ts'), 'export const p = 1;', 'utf8');
+    fs.writeFileSync(path.join(monoWs, 'apps', 'web', 'src', 'App.tsx'), 'export default function App(){}', 'utf8');
+    fs.writeFileSync(path.join(monoWs, 'scripts', 'deploy-prod.py'), 'print("deploy")', 'utf8');
+
+    const mapRes = syncEngine.buildRepoMapFast(monoWs);
+    assert.ok(mapRes.entrypoints.some((e) => e.includes('apps/api/src/main.ts')), 'buildRepoMapFast must detect monorepo entrypoints');
+    assert.ok(mapRes.commands.some((c) => c.label === 'deploy' && c.cmd.includes('deploy-prod.py')), 'buildRepoMapFast must detect deploy scripts');
+
+    const syncedMono = syncEngine.syncProject(fakeVault, monoWs);
+    const monoArchTxt = fs.readFileSync(syncedMono.path, 'utf8');
+    assert.ok(monoArchTxt.includes('## Mapa del Código') && monoArchTxt.includes('apps/api/src/main.ts'), 'syncProject must write ## Mapa del Código');
+
+    // SessionStart must inject compact Mapa:
+    const monoSnap = fastCtxMod.getProjectContextSnapshotFast(fakeVault, { workspacePath: monoWs, maxChars: 1000 });
+    assert.ok(monoSnap.text.includes('Mapa:') && monoSnap.text.includes('deploy-prod.py'), `SessionStart must inject compact Mapa:, got: ${monoSnap.text}`);
+
+    // Stop hook must upsert ## Hotspots Activos on real code edit
+    const monoStopTr = path.join(tmpRoot, 'mono-stop.jsonl');
+    fs.writeFileSync(monoStopTr, [
+      JSON.stringify({ step_index: 1, type: 'USER_INPUT', content: 'Arregla presupuestos ventas en API' }),
+      JSON.stringify({ step_index: 2, type: 'PLANNER_RESPONSE', tool_calls: [{ name: 'edit_file', args: { Path: JSON.stringify(path.join(monoWs, 'apps', 'api', 'src', 'presupuestos.service.ts')) } }] }),
+      JSON.stringify({ step_index: 3, type: 'PLANNER_RESPONSE', content: 'Corregido calculo de presupuestos ventas en presupuestos.service.ts.' }),
+    ].join('\n') + '\n', 'utf8');
+    await runChild(path.join(pluginRes.pluginDir, 'scripts', 'stop-checkpoint-hook.js'), {
+      conversationId: 'ci-mono-stop', terminationReason: 'NO_TOOL_CALL', workspacePaths: [monoWs], cwd: monoWs, transcriptPath: monoStopTr, lastUserInput: 'Arregla presupuestos ventas en API',
+    });
+    const monoArchAfterStop = fs.readFileSync(syncedMono.path, 'utf8');
+    assert.ok(monoArchAfterStop.includes('## Hotspots Activos') && monoArchAfterStop.includes('presupuestos.service.ts'), 'Stop hook must record edited file in ## Hotspots Activos');
+
+    // PreInvocation must emit [Obsidian Map] with exact verified file path
+    const monoPiOut = await runChild(path.join(pluginRes.pluginDir, 'scripts', 'intent-trigger-hook.js'), {
+      conversationId: 'ci-mono-pi', invocationNum: 0, lastUserInput: 'revisa un fallo en presupuestos ventas', workspacePaths: [monoWs], cwd: monoWs,
+    });
+    const monoPiMsg = JSON.parse(monoPiOut.out).injectSteps[0].systemMessage.systemMessage;
+    assert.ok(monoPiMsg.includes('[Obsidian Map]') && monoPiMsg.includes('presupuestos.service.ts'), `PreInvocation must inject [Obsidian Map] file pointer, got: ${monoPiMsg}`);
+
+    // obsidian_read(mode="map") must return Mapa del Código + Hotspots Activos
+    const readMapRes = await mcpServerMod.executeTool('obsidian_read', { mode: 'map', workspacePath: monoWs });
+    assert.ok(!readMapRes.isError && readMapRes.content[0].text.includes('## Mapa del Código') && readMapRes.content[0].text.includes('## Hotspots Activos'), 'obsidian_read(mode=map) must return code map and hotspots');
+
+    // Strict anti-leak: block meta-skill antigravity-obsidian AND unrelated project skill harmness-vault-memory
+    fs.writeFileSync(path.join(fakeVault, '01_Skills', 'antigravity-obsidian.md'), '---\ntitle: "Skill: antigravity-obsidian"\nscope: global\n---\nObsidian memoria vault MCP.\n', 'utf8');
+    fs.writeFileSync(path.join(fakeVault, '01_Skills', 'harmness-vault-memory.md'), '---\ntitle: "Skill: harmness-vault-memory"\nscope: project\nproject: "Harmness"\n---\nDiseno de memoria vault estilo Hermes en Rust para Harmness.\n', 'utf8');
+    syncEngine.buildContextManifest(fakeVault);
+    const antiLeakRec = fastCtxMod.recallMemoriesFast(fakeVault, 'la idea con obsidian es darle memoria al agente y vault sin tokens', { project: 'mono-erp', aliases: ['mono-erp'], wsRoot: monoWs, limit: 3 });
+    assert.strictEqual(antiLeakRec.some((r) => r.skillName === 'antigravity-obsidian'), false, 'must never self-recall antigravity-obsidian meta-skill on normal prompts');
+    assert.strictEqual(antiLeakRec.some((r) => r.skillName === 'harmness-vault-memory'), false, 'must never leak another project skill (Harmness) via generic words like memoria/vault');
+  } finally {
+    if (prevVaultEnv === undefined) delete process.env.OBSIDIAN_VAULT_PATH;
+    else process.env.OBSIDIAN_VAULT_PATH = prevVaultEnv;
+  }
+
+  // Auto-toggle obsidian-skill-gate.enabled when workspace-routes removes all gates
+  const routesBefore = workspaceRouter.loadRoutesConfig();
+  routesBefore.routes = [];
+  routesBefore.triggers = [];
+  workspaceRouter.saveRoutesConfig(routesBefore);
+  const hooksAfterNoGates = JSON.parse(fs.readFileSync(path.join(pluginRes.pluginDir, 'hooks.json'), 'utf8'));
+  assert.strictEqual(hooksAfterNoGates['obsidian-skill-gate'].enabled, false, 'removing all skill gates must auto-disable obsidian-skill-gate in hooks.json');
 
   console.log(JSON.stringify({
     status: 'PASS',

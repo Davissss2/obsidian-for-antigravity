@@ -486,7 +486,7 @@ function getMcpAppHtml() {
     document.getElementById('bMems').textContent = s.memories || (state.memories || []).length;
     document.getElementById('bProjs').textContent = (state.projects || []).length;
     const h = state.hygiene || {};
-    const hCount = (h.duplicates || []).length + (h.brokenRefs || []).length + (h.staleOrphans || []).length;
+    const hCount = (h.duplicates || []).length + (h.brokenRefs || []).length + (h.staleOrphans || []).length + (h.bloatedSkills || []).length + (h.duplicateSkills || []).length;
     document.getElementById('bHyg').textContent = hCount;
   }
 
@@ -1340,14 +1340,18 @@ function getMcpAppHtml() {
   /* ==================== HYGIENE ==================== */
   function renderHygiene(root) {
     root.className = '';
-    const h = state.hygiene || { duplicates: [], staleOrphans: [], brokenRefs: [], nativeKiOverlaps: [] };
+    const h = state.hygiene || { duplicates: [], staleOrphans: [], brokenRefs: [], nativeKiOverlaps: [], bloatedSkills: [], duplicateSkills: [] };
+    const bloatList = h.bloatedSkills || [];
+    const dupSkillList = h.duplicateSkills || [];
     root.innerHTML =
       '<div class="toolbar">' +
         '<button id="btnAudit">Re-run Audit</button>' +
         '<button id="btnArchive" class="danger"' + ((h.duplicates || []).length ? '' : ' disabled') + '>Safe Archive Duplicates (' + (h.duplicates || []).length + ')</button>' +
       '</div>' +
       '<div class="grid-2">' +
-        '<div class="card"><h3>Duplicate Candidates <span class="pill ' + ((h.duplicates || []).length ? 'warn' : 'ok') + '">' + (h.duplicates || []).length + '</span></h3><div class="list" id="hyDups"></div></div>' +
+        '<div class="card"><h3>Bloated Skills (&gt;12 KB Quota Risk) <span class="pill ' + (bloatList.length ? 'warn' : 'ok') + '">' + bloatList.length + '</span></h3><div class="list" id="hyBloat"></div></div>' +
+        '<div class="card"><h3>Duplicate / Overlapping Skills <span class="pill ' + (dupSkillList.length ? 'warn' : 'ok') + '">' + dupSkillList.length + '</span></h3><div class="list" id="hyDupSk"></div></div>' +
+        '<div class="card"><h3>Duplicate Memories <span class="pill ' + ((h.duplicates || []).length ? 'warn' : 'ok') + '">' + (h.duplicates || []).length + '</span></h3><div class="list" id="hyDups"></div></div>' +
         '<div class="card"><h3>Broken File References <span class="pill ' + ((h.brokenRefs || []).length ? 'warn' : 'ok') + '">' + (h.brokenRefs || []).length + '</span></h3><div class="list" id="hyRefs"></div></div>' +
         '<div class="card"><h3>Native KI Overlaps <span class="pill">' + (h.nativeKiOverlaps || []).length + '</span></h3><div class="list" id="hyKis"></div></div>' +
         '<div class="card"><h3>Stale Unlinked Notes <span class="pill">' + (h.staleOrphans || []).length + '</span></h3><div class="list" id="hyOrph"></div></div>' +
@@ -1359,6 +1363,29 @@ function getMcpAppHtml() {
     root.querySelector('#btnArchive').onclick = async () => {
       try { state = await callUiAction('consolidate', { dryRun: false, archive: true }); updateBadges(); initGraphData(); toast('Duplicates archived to 99_Archivo/Memorias/'); render(); } catch (e) { toast(e.message); }
     };
+
+    const bloatEl = root.querySelector('#hyBloat');
+    bloatEl.innerHTML = bloatList.length
+      ? bloatList.map((b) => '<div class="row"><div class="row-main"><div class="row-title">' + esc(b.name) + ' <span class="pill">' + esc(b.source || 'vault') + '</span></div><div class="row-sub">' + esc(b.sizeKB) + ' KB (~' + esc(b.approxTokens) + ' tok) · ' + esc(b.relPath) + '</div></div><button data-compact="' + esc(b.name) + '">Compact</button></div>').join('')
+      : '<div class="muted">Clean — all skills are lean (&lt;12 KB).</div>';
+    bloatEl.querySelectorAll('[data-compact]').forEach((btn) => {
+      btn.onclick = async () => {
+        const sName = btn.dataset.compact;
+        btn.disabled = true;
+        try {
+          state = await callUiAction('compact_skill', { name: sName });
+          updateBadges();
+          const c = state.lastCompact || {};
+          toast(c.status === 'ok' ? ('Compacted ' + sName + ': ' + c.beforeKB + 'KB -> ' + c.afterKB + 'KB (~' + c.savedTokensApprox + ' tok saved)') : (c.message || 'Done'));
+          render();
+        } catch (e) { btn.disabled = false; toast(e.message); }
+      };
+    });
+
+    const dupSkEl = root.querySelector('#hyDupSk');
+    dupSkEl.innerHTML = dupSkillList.length
+      ? dupSkillList.map((d) => '<div class="row"><div class="row-main"><div class="row-title">' + esc(d.skillA) + (d.skillB && d.skillB !== d.skillA ? ' &harr; ' + esc(d.skillB) : ' (multi-scope)') + '</div><div class="row-sub">' + esc((d.scopes || []).join(' | ')) + '</div></div><span class="pill warn">' + Math.round((d.similarity || 1) * 100) + '% · ~' + esc(d.approxWastedTokens || 0) + 't</span></div>').join('')
+      : '<div class="muted">Clean — no duplicate or overlapping skills detected.</div>';
 
     const dups = root.querySelector('#hyDups');
     dups.innerHTML = (h.duplicates || []).length

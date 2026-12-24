@@ -1,11 +1,17 @@
 const fs = require('fs');
+const os = require('os');
 const path = require('path');
 
 /**
- * Vault Consolidation & Hygiene Engine.
- * Prevents "vault rot" across memories, native KI overlaps, broken repo paths,
- * and stale orphan notes — dry-run by default, archiving safely to 99_Archivo/.
+ * Vault Consolidation, Skill Quota Guard & Hygiene Engine.
+ * Prevents "vault rot" and token-quota exhaustion across memories, duplicate/bloated
+ * skills (>12 KB), native KI overlaps, broken repo paths, and noise sessions —
+ * dry-run by default, always archiving safely to 99_Archivo/.
  */
+
+const KEEP_SKILL_SECTION_RE = /(?:regla|seguridad|credencial|acceso|ssh|servidor|entorno|arquitectura|comando|flujo|workflow|protocolo|uso|api|errores conocidos|known errors|checklist|objetivo|resumen operativo|conectar|auth|backoffice|deploy|despliegue)/i;
+const HISTORY_SKILL_SECTION_RE = /(?:correcciones registradas|historial|changelog|incidencias resueltas|log de cambios|migraci[oó]n completada|auditor[ií]a \d{4}|resumen de correcciones|\b202[4-9]\b)/i;
+const NOISE_SESSION_RE = / - (?:Usuario|Users|Desktop|Documents|Home)\.md$/i;
 
 function extractWikilinks(markdown) {
   if (!markdown) return [];
@@ -203,48 +209,84 @@ function consolidateVault(vaultPath, ctx, options = {}) {
     }
   }
 
-  // 4b. Bloated skills audit (>25 KB in 01_Skills/ wastes context tokens when loaded whole)
-  const skillBloatBytes = Number(options.skillBloatBytes) || (25 * 1024);
-  const bloatedSkills = [];
-  const skillsDir = path.join(vaultPath, '01_Skills');
-  if (fs.existsSync(skillsDir)) {
-    try {
-      for (const f of fs.readdirSync(skillsDir)) {
-        if (!f.endsWith('.md') || f.startsWith('00')) continue;
-        const fp = path.join(skillsDir, f);
-        const st = fs.statSync(fp);
-        if (st.size >= skillBloatBytes) {
-          bloatedSkills.push({
-            name: f.replace(/\.md$/, ''),
-            relPath: `01_Skills/${f}`,
-            sizeKB: Math.round((st.size / 1024) * 10) / 10,
-            approxTokens: Math.round(st.size / 4),
-          });
-        }
-      }
-      bloatedSkills.sort((a, b) => b.sizeKB - a.sizeKB);
-    } catch (e) {}
-  }
+  // 4b. Bloated & duplicate skills audit (>=12 KB wastes quota when loaded via read_file)
+  const skillBloatBytes = Number(options.skillBloatBytes) || (12 * 1024);
+  const skillDupThreshold = Math.min(Math.max(Number(options.skillDuplicateThreshold) || 0.65, 0.45), 0.99);
+  const { bloatedSkills, duplicateSkills } = auditSkillsHygiene(vaultPath, ctx, {
+    wsRoot,
+    skillBloatBytes,
+    skillDupThreshold,
+  });
 
-  // 5. Optional safe archive (never hard-delete)
+  // 5. Optional safe archive (never hard-delete) + noise session cleanup + takeaway backfill
   const archived = [];
-  if (archiveDuplicates && toArchive.size > 0) {
-    const archiveDir = path.join(vaultPath, '99_Archivo', 'Memorias');
-    if (!fs.existsSync(archiveDir)) fs.mkdirSync(archiveDir, { recursive: true });
+  const archivedNoiseSessions = [];
+  let backfilledTakeaways = 0;
 
-    for (const { record, reason } of toArchive.values()) {
-      try {
-        if (!fs.existsSync(record.fullPath)) continue;
-        const targetName = fs.existsSync(path.join(archiveDir, record.file))
-          ? `${Date.now()}-${record.file}`
-          : record.file;
-        const dest = path.join(archiveDir, targetName);
-        fs.renameSync(record.fullPath, dest);
-        archived.push({ title: record.title, movedTo: `99_Archivo/Memorias/${targetName}`, reason });
-      } catch (e) {}
+  if (archiveDuplicates) {
+    if (toArchive.size > 0) {
+      const archiveDir = path.join(vaultPath, '99_Archivo', 'Memorias');
+      if (!fs.existsSync(archiveDir)) fs.mkdirSync(archiveDir, { recursive: true });
+
+      for (const { record, reason } of toArchive.values()) {
+        try {
+          if (!fs.existsSync(record.fullPath)) continue;
+          const targetName = fs.existsSync(path.join(archiveDir, record.file))
+            ? `${Date.now()}-${record.file}`
+            : record.file;
+          const dest = path.join(archiveDir, targetName);
+          fs.renameSync(record.fullPath, dest);
+          archived.push({ title: record.title, movedTo: `99_Archivo/Memorias/${targetName}`, reason });
+        } catch (e) {}
+      }
     }
 
-    if (archived.length > 0 && typeof buildContextManifest === 'function') {
+    // Archive non-project noise sessions safely to 99_Archivo/Sesiones_Ruido/
+    const sesDir = path.join(vaultPath, '03_Sesiones');
+    if (fs.existsSync(sesDir)) {
+      const archSesDir = path.join(vaultPath, '99_Archivo', 'Sesiones_Ruido');
+      for (const f of fs.readdirSync(sesDir)) {
+        if (!NOISE_SESSION_RE.test(f)) continue;
+        try {
+          if (!fs.existsSync(archSesDir)) fs.mkdirSync(archSesDir, { recursive: true });
+          const dest = path.join(archSesDir, f);
+          if (!fs.existsSync(dest)) {
+            fs.renameSync(path.join(sesDir, f), dest);
+            archivedNoiseSessions.push(f);
+          }
+        } catch (e) {}
+      }
+    }
+
+    // Backfill concise takeaway frontmatter on memories missing it
+    if (fs.existsSync(memDir)) {
+      for (const f of fs.readdirSync(memDir)) {
+        if (!f.endsWith('.md') || f.startsWith('00')) continue;
+        const fp = path.join(memDir, f);
+        try {
+          const txt = fs.readFileSync(fp, 'utf8');
+          if (!txt.startsWith('---') || /^takeaway:/m.test(txt)) continue;
+          const sumM = txt.match(/>\s*\[!(?:NOTE|ABSTRACT|INFO)\][^\r\n]*\r?\n>\s*([^\r\n]+)/i);
+          const titleM = txt.match(/^title:\s*"?([^"\r\n]+)"?/m);
+          let cand = (sumM ? sumM[1] : (titleM ? titleM[1] : f.replace(/\.md$/, '')))
+            .replace(/[\r\n"`*#]+/g, ' ')
+            .replace(/\s+/g, ' ')
+            .trim();
+          if (cand.length > 148) {
+            const cut = cand.slice(0, 148);
+            const sp = cut.lastIndexOf(' ');
+            cand = (sp > 90 ? cut.slice(0, sp) : cut).trimEnd() + '...';
+          }
+          const updated = txt.replace(/^(---\r?\n[\s\S]*?)(^tags:)/m, `$1takeaway: "${cand}"\n$2`);
+          if (updated !== txt) {
+            fs.writeFileSync(fp, updated, 'utf8');
+            backfilledTakeaways++;
+          }
+        } catch (e) {}
+      }
+    }
+
+    if ((archived.length > 0 || archivedNoiseSessions.length > 0 || backfilledTakeaways > 0) && typeof buildContextManifest === 'function') {
       buildContextManifest(vaultPath);
     }
   }
@@ -258,7 +300,349 @@ function consolidateVault(vaultPath, ctx, options = {}) {
     staleOrphans,
     nativeKiOverlaps,
     bloatedSkills,
+    duplicateSkills,
     archived,
+    archivedNoiseSessions,
+    backfilledTakeaways,
+  };
+}
+
+function auditSkillsHygiene(vaultPath, ctx = {}, options = {}) {
+  const { tokenize, getAntigravityPaths } = ctx;
+  const wsRoot = options.wsRoot || null;
+  const skillBloatBytes = Number(options.skillBloatBytes) || (12 * 1024);
+  const skillDupThreshold = Number(options.skillDupThreshold) || 0.65;
+
+  const entries = [];
+  const byName = new Map();
+  const seenPaths = new Set();
+
+  const addSkillRecord = (name, source, fullPath, relPath) => {
+    try {
+      const normKey = path.resolve(fullPath).toLowerCase();
+      if (seenPaths.has(normKey) || !fs.existsSync(fullPath)) return;
+      seenPaths.add(normKey);
+      const st = fs.statSync(fullPath);
+      const raw = fs.readFileSync(fullPath, 'utf8');
+      const body = raw
+        .replace(/^---[\s\S]*?---\r?\n?/, '')
+        .replace(/^>\s*\[!INFO\][\s\S]*?(?=\r?\n##|\r?\n\r?\n|$)/i, '')
+        .slice(0, 16000);
+      const tokens = typeof tokenize === 'function' ? new Set(tokenize(`${name} ${body}`)) : new Set();
+      const rec = {
+        name,
+        nameLower: String(name || '').toLowerCase().trim(),
+        source,
+        fullPath,
+        relPath,
+        sizeBytes: st.size,
+        sizeKB: Math.round((st.size / 1024) * 10) / 10,
+        approxTokens: Math.round(st.size / 4),
+        tokens,
+      };
+      entries.push(rec);
+      if (!byName.has(rec.nameLower)) byName.set(rec.nameLower, []);
+      byName.get(rec.nameLower).push(rec);
+    } catch (e) {}
+  };
+
+  // 1. Vault 01_Skills/*.md
+  const vaultSkillsDir = path.join(vaultPath, '01_Skills');
+  if (fs.existsSync(vaultSkillsDir)) {
+    try {
+      for (const f of fs.readdirSync(vaultSkillsDir)) {
+        if (!f.endsWith('.md') || f.startsWith('00')) continue;
+        addSkillRecord(f.replace(/\.md$/, ''), 'vault', path.join(vaultSkillsDir, f), `01_Skills/${f}`);
+      }
+    } catch (e) {}
+  }
+
+  // 2. Global ~/.gemini/config/skills/*/SKILL.md
+  const globalSkillsDir = typeof getAntigravityPaths === 'function'
+    ? getAntigravityPaths().globalSkillsDir
+    : path.join(os.homedir(), '.gemini', 'config', 'skills');
+  if (globalSkillsDir && fs.existsSync(globalSkillsDir)) {
+    try {
+      for (const d of fs.readdirSync(globalSkillsDir, { withFileTypes: true })) {
+        if (!d.isDirectory()) continue;
+        const fp = path.join(globalSkillsDir, d.name, 'SKILL.md');
+        if (fs.existsSync(fp)) addSkillRecord(d.name, 'global', fp, `~/.gemini/config/skills/${d.name}/SKILL.md`);
+      }
+    } catch (e) {}
+  }
+
+  // 3. Workspace <ws>/.agents/skills/*/SKILL.md
+  if (wsRoot && fs.existsSync(wsRoot)) {
+    const wsSkillsDir = path.join(wsRoot, '.agents', 'skills');
+    if (fs.existsSync(wsSkillsDir)) {
+      try {
+        for (const d of fs.readdirSync(wsSkillsDir, { withFileTypes: true })) {
+          if (!d.isDirectory()) continue;
+          const fp = path.join(wsSkillsDir, d.name, 'SKILL.md');
+          if (fs.existsSync(fp)) addSkillRecord(d.name, 'workspace', fp, `.agents/skills/${d.name}/SKILL.md`);
+        }
+      } catch (e) {}
+    }
+  }
+
+  // Bloated skills (prefer unique skill name keeping largest representation across vault/global/workspace)
+  const bloatedByName = new Map();
+  for (const r of entries) {
+    if (r.sizeBytes < skillBloatBytes) continue;
+    const prev = bloatedByName.get(r.nameLower);
+    if (!prev || r.sizeBytes > prev.sizeBytes || (r.sizeBytes === prev.sizeBytes && r.source === 'vault')) {
+      bloatedByName.set(r.nameLower, r);
+    }
+  }
+  const bloatedSkills = [...bloatedByName.values()]
+    .map((r) => ({
+      name: r.name,
+      source: r.source,
+      relPath: r.relPath,
+      sizeKB: r.sizeKB,
+      approxTokens: r.approxTokens,
+    }))
+    .sort((a, b) => b.sizeKB - a.sizeKB);
+
+  // Duplicate skills: (a) same name in both global + workspace, (b) near-duplicate body across distinct names
+  const duplicateSkills = [];
+  for (const [nameLower, list] of byName.entries()) {
+    const localScopes = list.filter((r) => r.source === 'global' || r.source === 'workspace');
+    if (localScopes.length >= 2) {
+      duplicateSkills.push({
+        kind: 'multi-scope',
+        skillA: localScopes[0].name,
+        skillB: localScopes[1].name,
+        scopes: localScopes.map((s) => `${s.source}:${s.relPath}`),
+        similarity: 1,
+        approxWastedTokens: Math.min(localScopes[0].approxTokens, localScopes[1].approxTokens),
+      });
+    }
+  }
+
+  // Compare distinct skill names (pick one canonical record per name: vault > global > workspace)
+  const canonicalSkills = [];
+  for (const list of byName.values()) {
+    const pick = list.find((r) => r.source === 'vault') || list.find((r) => r.source === 'global') || list[0];
+    if (pick && pick.tokens.size >= 15) canonicalSkills.push(pick);
+  }
+  for (let i = 0; i < canonicalSkills.length; i++) {
+    for (let j = i + 1; j < canonicalSkills.length; j++) {
+      const a = canonicalSkills[i];
+      const b = canonicalSkills[j];
+      const sim = jaccardSimilarity(a.tokens, b.tokens);
+      if (sim >= skillDupThreshold) {
+        duplicateSkills.push({
+          kind: 'similar-content',
+          skillA: a.name,
+          skillB: b.name,
+          scopes: [a.relPath, b.relPath],
+          similarity: Math.round(sim * 100) / 100,
+          approxWastedTokens: Math.min(a.approxTokens, b.approxTokens),
+        });
+      }
+    }
+  }
+  duplicateSkills.sort((a, b) => (b.approxWastedTokens || 0) - (a.approxWastedTokens || 0));
+
+  return { bloatedSkills, duplicateSkills };
+}
+
+function splitMarkdownByH2(markdown) {
+  const lines = String(markdown || '').split(/\r?\n/);
+  const headLines = [];
+  const sections = [];
+  let current = null;
+  let inCode = false;
+
+  for (const line of lines) {
+    if (/^```/.test(line.trim())) inCode = !inCode;
+    if (!inCode && /^##\s+/.test(line)) {
+      if (current) sections.push(current);
+      current = { heading: line.replace(/^##\s+/, '').trim(), lines: [line] };
+    } else if (current) {
+      current.lines.push(line);
+    } else {
+      headLines.push(line);
+    }
+  }
+  if (current) sections.push(current);
+
+  return {
+    head: headLines.join('\n').trimEnd(),
+    sections: sections.map((s) => ({ heading: s.heading, text: s.lines.join('\n').trimEnd() })),
+  };
+}
+
+function compactSkill(vaultPath, skillName, ctx = {}, options = {}) {
+  const { ensureVaultStructure, saveNewMemory, buildContextManifest, getAntigravityPaths, resolveWorkspaceRoot } = ctx;
+  if (!vaultPath || !skillName) {
+    return { status: 'error', error: 'Se requiere vaultPath y nombre de skill.' };
+  }
+  if (typeof ensureVaultStructure === 'function') ensureVaultStructure(vaultPath);
+
+  const cleanName = String(skillName).trim().replace(/\.md$/, '');
+  const wsRoot = options.workspacePath && typeof resolveWorkspaceRoot === 'function'
+    ? resolveWorkspaceRoot(options.workspacePath)
+    : (options.workspacePath || null);
+  const globalSkillsDir = typeof getAntigravityPaths === 'function'
+    ? getAntigravityPaths().globalSkillsDir
+    : path.join(os.homedir(), '.gemini', 'config', 'skills');
+
+  const vaultFile = path.join(vaultPath, '01_Skills', `${cleanName}.md`);
+  const globalFile = globalSkillsDir ? path.join(globalSkillsDir, cleanName, 'SKILL.md') : null;
+  const wsFile = wsRoot ? path.join(wsRoot, '.agents', 'skills', cleanName, 'SKILL.md') : null;
+
+  const primaryFile = [vaultFile, wsFile, globalFile].find((p) => p && fs.existsSync(p));
+  if (!primaryFile) {
+    return { status: 'error', error: `Skill no encontrada: "${cleanName}".` };
+  }
+
+  const raw = fs.readFileSync(primaryFile, 'utf8');
+  const targetMaxChars = Math.min(Math.max(Number(options.targetMaxChars) || 6500, 2000), 14000);
+  const beforeBytes = Buffer.byteLength(raw, 'utf8');
+  if (beforeBytes <= targetMaxChars + 800 && options.force !== true) {
+    return {
+      status: 'already_compact',
+      skillName: cleanName,
+      beforeKB: Math.round((beforeBytes / 1024) * 10) / 10,
+      message: `Skill "${cleanName}" ya es ligera (${Math.round((beforeBytes / 1024) * 10) / 10} KB).`,
+    };
+  }
+
+  // Separate frontmatter from body
+  let frontmatter = '';
+  let body = raw;
+  const fmMatch = raw.match(/^(---[\s\S]*?---\r?\n)/);
+  if (fmMatch) {
+    frontmatter = fmMatch[1];
+    body = raw.slice(frontmatter.length);
+  }
+  const footerMarker = '\n---\n*Conexiones del Grafo:*';
+  let footer = '';
+  const fIdx = body.lastIndexOf(footerMarker);
+  if (fIdx !== -1) {
+    footer = body.slice(fIdx);
+    body = body.slice(0, fIdx).trimEnd();
+  }
+
+  const { head, sections } = splitMarkdownByH2(body);
+  const kept = [];
+  const extracted = [];
+  let budget = Math.max(1200, targetMaxChars - frontmatter.length - head.length - 300);
+
+  // Pass 1: prioritize operational / rules / credentials sections; defer historical/dated sections
+  const deferred = [];
+  for (const sec of sections) {
+    const isHist = HISTORY_SKILL_SECTION_RE.test(sec.heading);
+    const isCore = KEEP_SKILL_SECTION_RE.test(sec.heading);
+    if (isHist && !isCore) {
+      extracted.push(sec);
+    } else if (isCore && sec.text.length <= budget) {
+      kept.push(sec);
+      budget -= sec.text.length + 2;
+    } else {
+      deferred.push(sec);
+    }
+  }
+  for (const sec of deferred) {
+    if (sec.text.length <= budget) {
+      kept.push(sec);
+      budget -= sec.text.length + 2;
+    } else if (kept.length === 0 && budget >= 1200) {
+      kept.push({ heading: sec.heading, text: sec.text.slice(0, budget).trimEnd() + '\n\n*(Continuación movida al histórico)*' });
+      extracted.push({ heading: `${sec.heading} (completo)`, text: sec.text });
+      budget = 0;
+    } else {
+      extracted.push(sec);
+    }
+  }
+
+  // Fallback when skill had no ## sections (one giant wall of text)
+  if (sections.length === 0 && body.length > targetMaxChars) {
+    const cut = Math.max(2000, targetMaxChars - frontmatter.length - 300);
+    extracted.push({ heading: 'Contenido archivado', text: body.slice(cut).trim() });
+    body = body.slice(0, cut).trimEnd();
+  }
+
+  if (extracted.length === 0) {
+    return {
+      status: 'already_compact',
+      skillName: cleanName,
+      beforeKB: Math.round((beforeBytes / 1024) * 10) / 10,
+      message: `No se detectaron secciones excedentes para extraer en "${cleanName}".`,
+    };
+  }
+
+  // 1. Safe backup in 99_Archivo/Skills/
+  const backupDir = path.join(vaultPath, '99_Archivo', 'Skills');
+  if (!fs.existsSync(backupDir)) fs.mkdirSync(backupDir, { recursive: true });
+  const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
+  const backupPath = path.join(backupDir, `${cleanName}-${stamp}.md`);
+  fs.writeFileSync(backupPath, raw, 'utf8');
+
+  // 2. Save extracted historical/overflow content as a searchable Obsidian memory
+  const historyTitle = `Historico Skill - ${cleanName}`;
+  const projMatch = raw.match(/^project:\s*["']?([^"'\r\n]+)["']?/m);
+  const project = projMatch ? projMatch[1].trim() : null;
+  const extractedHeadings = extracted.map((s) => s.heading).slice(0, 8).join(', ');
+  const extractedBody = extracted.map((s) => s.text).join('\n\n');
+  let historyNotePath = '';
+  if (typeof saveNewMemory === 'function') {
+    const saved = saveNewMemory(vaultPath, {
+      title: historyTitle,
+      summary: `Secciones historicas/extensas extraidas de skill ${cleanName} (${extractedHeadings}) para ahorrar cuota de contexto.`,
+      takeaway: `Historico archivado de skill ${cleanName}: ${extractedHeadings.slice(0, 95)}`,
+      content: extractedBody,
+      category: 'historico-skill',
+      project,
+      tags: ['antigravity/memoria', 'skill-history', cleanName],
+      relatedSkills: [cleanName],
+    });
+    historyNotePath = saved && saved.path ? saved.path : '';
+  }
+
+  // 3. Assemble slimmed active skill
+  const pointer = `\n\n> [!NOTE] **Histórico y detalles extensos archivados**\n> Secciones extraídas (${extracted.length}): ${extractedHeadings}.\n> Consultar bajo demanda vía \`obsidian_triage\` / \`obsidian_peek\` en [[${historyTitle}]].`;
+  const slimBody = sections.length > 0
+    ? [head, ...kept.map((s) => s.text)].filter(Boolean).join('\n\n') + pointer
+    : body + pointer;
+  const slimFull = frontmatter + slimBody + (footer ? footer : '\n');
+
+  fs.writeFileSync(primaryFile, slimFull, 'utf8');
+
+  // 4. Mirror slimmed version to matching local SKILL.md files (global / workspace) when present
+  const syncedLocalPaths = [];
+  if (options.syncLocal !== false) {
+    for (const localPath of [wsFile, globalFile]) {
+      if (!localPath || path.resolve(localPath) === path.resolve(primaryFile) || !fs.existsSync(localPath)) continue;
+      try {
+        const localRaw = fs.readFileSync(localPath, 'utf8');
+        const localFmMatch = localRaw.match(/^(---[\s\S]*?---\r?\n)/);
+        const localFm = localFmMatch ? localFmMatch[1] : '';
+        const localNew = localFm + slimBody.replace(/^# Skill:[^\r\n]*\r?\n+/i, '') + '\n';
+        fs.writeFileSync(localPath, localNew, 'utf8');
+        syncedLocalPaths.push(localPath);
+      } catch (e) {}
+    }
+  }
+
+  if (typeof buildContextManifest === 'function') {
+    try { buildContextManifest(vaultPath); } catch (e) {}
+  }
+
+  const afterBytes = Buffer.byteLength(slimFull, 'utf8');
+  return {
+    status: 'ok',
+    skillName: cleanName,
+    beforeKB: Math.round((beforeBytes / 1024) * 10) / 10,
+    afterKB: Math.round((afterBytes / 1024) * 10) / 10,
+    savedTokensApprox: Math.max(0, Math.round((beforeBytes - afterBytes) / 4)),
+    extractedSections: extracted.map((s) => s.heading),
+    historyNote: historyTitle,
+    historyNotePath,
+    backupPath,
+    syncedLocalPaths,
   };
 }
 
@@ -266,5 +650,7 @@ module.exports = {
   extractWikilinks,
   jaccardSimilarity,
   extractReferencedPaths,
+  auditSkillsHygiene,
+  compactSkill,
   consolidateVault,
 };
